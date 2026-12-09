@@ -48,7 +48,7 @@ AarogyaMP is a **symptom-assessment + doctor-discovery + doctor-chat platform**,
 | Local persistence | `shared_preferences` (session token), `sqflite` (offline chat cache, optional) |
 | Voice input | `speech_to_text` (device STT) or server-side STT (see §15) |
 | Voice playback (doctor TTS) | `flutter_tts` |
-| Maps/location | `geolocator` + `google_maps_flutter` (or an OSM alternative) |
+| Maps/location | `geolocator` + `flutter_map` + `latlong2` (OpenStreetMap raster tiles — no API key) |
 | Push notifications | **ntfy.sh** (self-hosted, runs as Docker sidecar — no external account required) |
 | Image/file picking | `image_picker`, `file_picker` |
 
@@ -58,7 +58,7 @@ AarogyaMP is a **symptom-assessment + doctor-discovery + doctor-chat platform**,
 |---|---|
 | Language | Python 3.11+ |
 | Framework | FastAPI + Uvicorn |
-| Database | PostgreSQL via SQLAlchemy 2.0 (Alembic for migrations) |
+| Database | PostgreSQL via SQLAlchemy 2.0 (Alembic is planned; tables currently created by `init_db`) |
 | Validation | Pydantic v2 |
 | Realtime chat | FastAPI `WebSocket` endpoint, one room per `consultation_id` |
 | LLM | Any OpenAI-compatible API (OpenAI / Groq / OpenRouter / a self-hosted Ollama model) — base URL + key + model all from env, per §15 |
@@ -148,9 +148,8 @@ aarogyamp/
 │   │   ├── features/
 │   │   │   ├── auth/
 │   │   │   ├── symptom_intake/
-│   │   │   │   ├── symptom_text_input.dart
-│   │   │   │   ├── symptom_voice_input.dart
-│   │   │   │   └── vitals_form.dart
+│   │   │   │   ├── symptom_input_screens.dart   # text + voice intake (STT review/edit)
+│   │   │   │   └── vitals_entry_screen.dart
 │   │   │   ├── assessment/
 │   │   │   │   ├── assessment_result_screen.dart   # possible conditions + risk card
 │   │   │   │   └── emergency_screen.dart           # full-screen, no dismiss-and-forget
@@ -162,8 +161,7 @@ aarogyamp/
 │   │   │   │   ├── chat_screen.dart
 │   │   │   │   └── voice_message_widget.dart
 │   │   │   ├── doctor_dashboard/                   # doctor-role only
-│   │   │   │   ├── patient_queue_screen.dart
-│   │   │   │   └── patient_detail_screen.dart
+│   │   │   │   └── doctor_dashboard_screens.dart   # queue + patient detail + pending
 │   │   │   └── history/
 │   │   │       └── consultation_history_screen.dart
 │   │   └── widgets/                                # shared widgets (RiskBadge, VitalsChip...)
@@ -200,7 +198,7 @@ aarogyamp/
 │   │   └── chat_attachments/             # gitignored
 │   ├── tests/
 │   │   └── test_emergency_rule_engine.py # MUST pass before any rule-file edit ships
-│   ├── alembic/                          # migrations
+│   ├── alembic/                          # migration scaffold (TODO; tables currently created by init_db)
 │   ├── Dockerfile
 │   ├── docker-compose.yml
 │   ├── requirements.txt
@@ -217,6 +215,7 @@ aarogyamp/
 
 ```env
 PORT=8000
+ENVIRONMENT=development
 DATABASE_URL=postgresql+psycopg://aarogya:aarogya@postgres:5432/aarogyamp
 JWT_SECRET=
 JWT_ACCESS_EXPIRE_MINUTES=30
@@ -229,25 +228,27 @@ CORS_ORIGINS=*
 LLM_BASE_URL=https://api.openai.com/v1        # or a local Ollama URL, e.g. http://localhost:11434/v1
 LLM_API_KEY=                                   # blank/unused for local models
 LLM_MODEL=gpt-4o-mini                          # or e.g. llama3.1:8b for local
-LLM_TIMEOUT_SECONDS=30
+LLM_TIMEOUT_SECONDS=75
 
 # Speech-to-Text — only needed if doing server-side STT instead of on-device
 STT_PROVIDER=device                            # device | whisper_api | local_whisper
 STT_API_KEY=
 
 # Push
+NTFY_BASE_URL=http://localhost:8080
+NOTIFY_HMAC_KEY=
 FCM_SERVER_KEY=
 
 # Ops
 ADMIN_OPS_TOKEN=
 ```
 
-### Mobile app (`app/lib/core/config.dart` or `--dart-define`)
+### Mobile app (`--dart-define` build flags)
 
 ```env
 API_BASE_URL=http://<backend-host>:8000
 WS_BASE_URL=ws://<backend-host>:8000
-GOOGLE_MAPS_API_KEY=
+NTFY_BASE_URL=http://<backend-host>:8080
 ```
 
 > **Networking note for local dev on a physical phone:** point `API_BASE_URL` at the machine's LAN IP, bind uvicorn to `0.0.0.0`, and confirm the phone and backend are on the same network (or use a tunnel like ngrok).
@@ -377,6 +378,8 @@ emergency_rules:
 
 **Non-negotiable process rule:** the actual keyword lists, vital-sign thresholds, and combination logic in this file must be authored or signed off by a qualified clinician, not guessed by an engineer or an LLM. Treat this file the way APK Sentinel treats `rules.yaml` — the single source of truth for "why did we flag this" — except here a wrong threshold has direct patient-safety consequences, so it needs a real medical review step before every change ships, not just a code review.
 
+> **2026-12-10 update:** the English, Devanagari Hindi, and Hinglish **keyword lists** were clinician-reviewed and are active (`keywords`, `keywords_en_extra`, `keywords_hi`, `keywords_hinglish`). The **vital-sign thresholds and combination rules still require clinical sign-off**; they remain developer test values.
+
 ### `specialty_map.yaml`
 
 ```yaml
@@ -408,7 +411,7 @@ The AI layer (§9) is asked to pick a specialty from this fixed list — it does
 ```
 Stage 1  intake                    → save SymptomReport (raw_text, input_mode, duration)
 Stage 2  vitals_validator.run()    → save Vitals; flag obviously-invalid values (e.g. HR=0, temp=150°F)
-                                      back to the patient for correction before proceeding
+                                      and reject with 400 so the patient corrects them before proceeding
 Stage 3  emergency_rule_engine.run()  → deterministic check against emergency_rules.yaml
                                       if EMERGENCY: short-circuit — return immediately with
                                       is_emergency=true, emergency guidance, SKIP the LLM call
@@ -420,6 +423,13 @@ Stage 5  specialty_mapper.resolve()   → cross-checks LLM's suggested specialty
 Stage 6  persist AIAssessment row     → status=completed; push notification not needed here
                                       (patient is actively waiting in-app)
 ```
+
+> **ID contract:** `assessment_id` returned by `POST /api/assessments` is also the
+> persisted `symptom_report_id` (the same UUID is used for both rows). This lets the
+> existing frozen request/response shapes link an assessment to a consultation without
+> adding a new field: pass the returned `assessment_id` as `symptom_report_id` when
+> calling `POST /api/consultations`. `GET /api/assessments/{id}` is available to the
+> owning patient and to a doctor with a consultation linked to that report.
 
 **Timeout discipline:** wrap the LLM call with `LLM_TIMEOUT_SECONDS`. On timeout/failure: `ai_status="unavailable"`, `risk_level` falls back to whatever the rule engine + vitals already indicate (never silently "LOW" by default — default to at least MODERATE with "AI narrative unavailable, please consult a doctor" if nothing else could be determined).
 
@@ -521,13 +531,21 @@ The disclaimer line is **not optional UI copy** — it must render every time an
 
 ## 11. Backend API Reference
 
-Base URL: `http://<host>:8000`. All responses JSON. Auth: JWT bearer token except `/api/auth/*`.
+Base URL: `http://<host>:8000`. All responses JSON. Auth: JWT bearer token except `/api/auth/*`. The verified doctor directory (`GET /api/doctors`, `GET /api/doctors/{id}`) is intentionally public so patients can browse before registering; it never exposes patient data and always filters to verified doctors.
 
 #### `POST /api/auth/register` / `POST /api/auth/login`
 Standard email+password (or phone+OTP later). Returns `{ access_token, refresh_token, role }`. `role` is `patient` or `doctor`.
 
+#### `GET /api/auth/me`
+Returns the authenticated profile: `{ user_id, role, name, phone, email, specialty, qualification, verification_status }`. The app uses this on login/session restore so doctor verification is never assumed client-side.
+
+#### `POST /api/auth/refresh`
+Body `{ "refresh_token": "..." }`; returns a new `{ access_token, refresh_token, role }`. Refresh tokens are rejected by every normal endpoint (only `type=access` is accepted).
+
 #### `POST /api/assessments`
-Submit a symptom report + vitals, run the pipeline synchronously (it's fast — no polling needed for the non-emergency path; still return quickly even in the rare slow case).
+Submit a symptom report + vitals, run the pipeline synchronously (it's fast — no polling needed for the non-emergency path; still return quickly even in the rare slow case). Requires a valid JWT; the report is owned by the caller. Obviously-invalid vitals return `400` with a correction message.
+
+> `assessment_id` is also the **symptom_report_id** for this submission — pass it back as `symptom_report_id` when creating a consultation so the doctor queue can show the AI read.
 
 **Request:**
 ```json
@@ -572,22 +590,59 @@ Fetch a past assessment (patient's own, or the linked doctor's, only).
 #### `GET /api/doctors?specialty=&lat=&lng=&radius_km=`
 Nearby verified doctors only (`verification_status=verified` enforced server-side, never client-side).
 
+#### `GET /api/doctors/{id}`
+Single verified doctor. Returns `404` for a missing or unverified doctor, so contact details are never exposed for an unverified provider.
+
 **Response `200`:**
 ```json
-{ "doctors": [ { "id": "...", "name": "Dr. A Sharma", "specialty": "General Physician", "distance_km": 2.4, "phone": "...", "email": "...", "hospital": "...", "availability": {...} } ] }
+{ "doctors": [ { "id": "...", "name": "Dr. A Sharma", "specialty": "General Physician", "distance_km": 2.4, "phone": "...", "email": "...", "hospital": "...", "latitude": 23.2599, "longitude": 77.4126, "availability": {...} } ] }
 ```
 
 #### `POST /api/consultations`
 Start a call/email/chat consultation from a doctor profile. `{ "doctor_id": "...", "channel": "chat", "symptom_report_id": "..." }` → `{ "consultation_id": "..." }`.
 
 #### `WS /ws/chat/{consultation_id}`
-Bidirectional. Client sends `{ "type": "text"|"voice"|"image", "content": "..." }`; server broadcasts to both participants and persists as `ChatMessage`. Auth via token in the connection query string or an initial auth frame.
+Bidirectional. Client sends `{ "type": "text"|"voice"|"image"|"document", "content": "..." }`; server broadcasts to both participants and persists as `ChatMessage`. Auth via token in the connection query string or an initial auth frame. For attachments, upload first and send the returned `file_path` as `content`.
 
 #### `GET /api/consultations/{id}/messages?before=&limit=`
 Paginated chat history (for reconnects / doctor dashboard load).
 
+#### `GET /api/consultations`
+Server-side consultation history for the authenticated user (patient or doctor), newest first. Returns peer name/specialty, channel, status, timestamps, linked `symptom_report_id`, and risk level when an assessment exists.
+
+#### `GET /api/notifications/topic`
+Returns the caller's unguessable, server-derived ntfy topic (`{ "topic": "..." }`). The app subscribes to this topic; the server publishes to the same HMAC-derived topic. Do not construct topics from user ids client-side.
+
+#### `POST /api/consultations/{id}/attachments`
+Multipart upload (`file`) for chat images, voice notes, and documents. Participants only, closed consultations rejected, size capped by `MAX_UPLOAD_MB` (checked before and while reading). Returns `{ file_path, file_name, message_type, content_type, size_bytes }`. The client then sends a WebSocket message whose `content` is `file_path`. The server rejects any attachment path that is not an existing file under `chat_attachments/<consultation_id>/`.
+
+#### `GET /api/consultations/{id}/attachments/{file_name}`
+Download an attachment. Participants only; path traversal is rejected.
+
+#### `POST /api/consultations/{id}/close` (doctor role only)
+Marks the consultation resolved, sets `ended_at`, and broadcasts a `consultation_closed` control frame to active WebSocket clients before closing the room. Unverified doctors are rejected by the role guard.
+
 #### `GET /api/doctor/queue` (doctor role only)
-Doctor's incoming patients: consultation + linked symptom report + vitals + AI assessment, so the doctor dashboard never has to stitch that together client-side.
+Doctor's incoming patients: consultation + linked symptom report + vitals + AI assessment, so the doctor dashboard never has to stitch that together client-side. Requires a verified doctor. Each item includes:
+
+```json
+{
+  "consultation_id": "...",
+  "patient_name": "...",
+  "symptom_summary": "...",
+  "risk_level": "MODERATE",
+  "is_emergency": false,
+  "started_at": "...",
+  "vitals": { "temperature_f": 102, "heart_rate_bpm": 98, "systolic_bp": 130, "diastolic_bp": 85, "spo2_pct": 96 },
+  "assessment_id": "...",
+  "symptom_report_id": "...",
+  "possible_conditions": [{ "name": "Viral/febrile illness", "likelihood": "high" }],
+  "recommended_specialty": "General Physician",
+  "recommendation_text": "Consult a physician...",
+  "ai_status": "ok"
+}
+```
+Fields are `null` when the consultation has no linked assessment (`symptom_report_id` is null).
 
 #### `POST /api/admin/doctors/{id}/verify` (ops-token gated)
 Flip a doctor to `verified`. Placeholder until real admin tooling exists.
@@ -606,7 +661,7 @@ Flip a doctor to `verified`. Placeholder until real admin tooling exists.
 | Assessment Result | `/assessment/:id` | The card in §10 | `RiskBadge`, `ConditionList` |
 | Emergency Screen | `/emergency` | Full-screen, no possible-causes list, clear action guidance, no dismiss-and-forget path | `EmergencyBanner` |
 | Doctor Directory (list) | `/doctors` | Filter by specialty/distance/verified | `DoctorCard` |
-| Doctor Directory (map) | `/doctors/map` | Same data, map pins | `DoctorMapView` |
+| Doctor Directory (map) | `/doctors/map` | Same data, OpenStreetMap pin markers | `DoctorMapView` |
 | Doctor Profile | `/doctors/:id` | Call / Email / Chat buttons | `ContactButtonsRow` |
 | Chat | `/chat/:consultationId` | Text/voice/image, mic button | `ChatBubble`, `VoiceMessageWidget` |
 | Doctor Queue (doctor role) | `/doctor/queue` | Incoming patients list | `PatientQueueCard` |
@@ -649,8 +704,7 @@ RECORD_AUDIO           # voice symptom input, voice chat messages
 ACCESS_FINE_LOCATION    # nearby doctor search
 INTERNET
 CAMERA / READ_MEDIA_IMAGES   # attaching photos/reports in chat
-POST_NOTIFICATIONS      # Android 13+, for chat/queue push
-```
+# Notifications are in-app (ntfy WebSocket) at v1; no OS notification permission yet.```
 
 ### Gotchas (read before coding)
 
@@ -665,7 +719,7 @@ POST_NOTIFICATIONS      # Android 13+, for chat/queue push
 
 ## 15. Third-Party Services Setup
 
-### LLM provider — **UNDECIDED, design for either**
+### LLM provider — **local Ollama default, hosted providers are config swaps**
 Everything in §9 targets an OpenAI-compatible `/chat/completions`-style call, configured purely via `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`. Two real paths, no code fork needed:
 - **Hosted:** OpenAI `gpt-4o-mini`, Groq `llama-3.3-70b-versatile`, or OpenRouter — fast to start, needs an API key and a data-handling review (health data leaving the device/server, see §18).
 - **Local:** Ollama serving a model like `llama3.1:8b` or a medical-tuned open model, `LLM_BASE_URL=http://localhost:11434/v1` — no data leaves the infrastructure, but needs a GPU-capable host and slower iteration; JSON-mode reliability varies by model, lean harder on the robust-parsing/retry path in §9 if going local.
@@ -677,12 +731,12 @@ Decide this by: whether patient symptom text is allowed to leave your own infras
 - **Server-side (`whisper_api` or `local_whisper`):** better accuracy for regional languages/accents, costs a network round trip and (for the hosted option) sends audio off-device — same compliance question as the LLM choice.
 
 ### Maps / Location
-Google Maps Platform (Geocoding + Places or your own doctor DB with lat/lng) — or an OpenStreetMap-based stack (Nominatim + a free tile provider) if avoiding Google's pricing/ToS is a priority.
+The MVP uses **OpenStreetMap raster tiles via `flutter_map` + `latlong2`** — no API key, no Google Maps contract, and the handoff operator can run it without provisioning billing. Tile usage must respect the OSM tile usage policy; for production traffic, point `TileLayer.urlTemplate` at the operator's own tile server or a paid OSM-compatible provider. Doctor coordinates come from verified directory records (`latitude`/`longitude` in `DoctorOut`), never from the LLM.
 
 ### Push Notifications
 **ntfy.sh (self-hosted)** — new chat message, doctor accepted/responded, queue updates for doctors.
 
-ntfy runs as a Docker sidecar service in `docker-compose.yml` alongside `postgres` and `server`. It requires zero external accounts, zero Google dependency, and zero credentials the deployment operator does not already own. The server notifies via a plain `HTTP POST` to `http://ntfy/<topic>` (handled in `services/notifications.py`). The Flutter app subscribes to its personal topic via the `web_socket_channel` package (ntfy supports WebSocket subscription natively) — no FCM SDK, no `google-services.json`, no Firebase project.
+ntfy runs as a Docker sidecar service in `docker-compose.yml` alongside `postgres` and `server`. It requires zero external accounts, zero Google dependency, and zero credentials the deployment operator does not already own. The server notifies via a plain `HTTP POST` to `http://ntfy/<topic>` (handled in `services/notifications.py`). The Flutter app fetches its topic from `GET /api/notifications/topic` and subscribes over ntfy's WebSocket API. Topics are HMAC-derived from `NOTIFY_HMAC_KEY` (falling back to `JWT_SECRET` in dev), so they are not guessable from a user id; set both secrets in production.
 
 **Why not Firebase FCM:** This project targets handoff to a government/institutional operator who will host it independently. Firebase FCM binds the APK to a specific Firebase project and requires the operator to re-create and re-configure that project and re-build the APK. ntfy avoids this entirely — `docker compose up` is the complete deployment story.
 
@@ -749,7 +803,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env          # fill DB URL + LLM config
 docker compose up -d postgres
-alembic upgrade head
+# The API creates tables on startup (init_db). Alembic migrations are not yet scaffolded.
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 # Swagger at http://localhost:8000/docs
 ```
@@ -758,12 +812,17 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```bash
 cd app
 flutter pub get
-flutter run --dart-define=API_BASE_URL=http://<laptop-lan-ip>:8000 --dart-define=WS_BASE_URL=ws://<laptop-lan-ip>:8000
+flutter run --dart-define=USE_MOCKS=false \
+  --dart-define=API_BASE_URL=http://<laptop-lan-ip>:8000 \
+  --dart-define=WS_BASE_URL=ws://<laptop-lan-ip>:8000 \
+  --dart-define=NTFY_BASE_URL=http://<laptop-lan-ip>:8080
 ```
 
 ### Docker Compose (backend + db together)
 ```bash
 docker compose up --build
+# demo-only synthetic doctors (never in production):
+docker compose --profile demo run --rm seed-doctors
 ```
 
 ---

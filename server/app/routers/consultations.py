@@ -20,29 +20,38 @@ Milestone 2 additions:
 import asyncio
 import json
 import logging
-from collections import defaultdict
-from typing import Dict, List, Optional
+import time
+import uuid
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Dict, List, Literal, Optional
 
 from fastapi import (
     APIRouter,
     Depends,
+    File,
     HTTPException,
     Query,
+    UploadFile,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth import get_current_user, get_user_by_token, require_doctor, require_patient
-from app.database import SessionLocal, get_db
+from app.config import settings
+from app.database import get_db
 from app.models import AIAssessment, ChatMessage, Consultation, Doctor, Patient, SymptomReport, Vitals
 from app.schemas import (
     ChatMessageListResponse,
     ChatMessageOut,
+    ConsultationHistoryResponse,
     ConsultationRequest,
     ConsultationResponse,
+    ConsultationSummary,
     PatientQueueItem,
     VitalsOut,
     WsIncomingMessage,
@@ -144,11 +153,31 @@ class ChatConnectionManager:
 manager = ChatConnectionManager()
 
 
+def _ensure_verified_if_doctor(current_user: dict) -> None:
+    """Unverified/rejected doctors must not read or write consultation data."""
+    if current_user.get("role") != "doctor":
+        return
+    user = current_user.get("user")
+    if getattr(user, "verification_status", None) != "verified":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctor account is pending verification",
+        )
+
+
 # ── Response extras (not in schemas.py to keep that file frozen) ──────────────
 
 class CloseConsultationResponse(BaseModel):
     consultation_id: str
     status: str
+
+
+class AttachmentUploadResponse(BaseModel):
+    file_path: str
+    file_name: str
+    message_type: Literal["voice", "image", "document"]
+    content_type: Optional[str] = None
+    size_bytes: int
 
 
 # ── REST Endpoints ─────────────────────────────────────────────────────────────
@@ -212,6 +241,212 @@ async def create_consultation(
     return ConsultationResponse(consultation_id=new_consultation.id)
 
 
+@router.get("/consultations", response_model=ConsultationHistoryResponse)
+async def list_consultations(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Consultation history for the authenticated user.
+
+    Patients see their consultations with doctors; doctors see their
+    consultations with patients. Both open and closed consultations are
+    returned, newest first. This is the server-side source of truth used by the
+    history screen instead of device-local cache.
+    """
+    user_id = current_user["user_id"]
+    role = current_user.get("role")
+    _ensure_verified_if_doctor(current_user)
+
+    if role == "patient":
+        consultations = (
+            db.query(Consultation)
+            .filter(Consultation.patient_id == user_id)
+            .order_by(Consultation.started_at.desc())
+            .limit(100)
+            .all()
+        )
+    elif role == "doctor":
+        consultations = (
+            db.query(Consultation)
+            .filter(Consultation.doctor_id == user_id)
+            .order_by(Consultation.started_at.desc())
+            .limit(100)
+            .all()
+        )
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Unknown role",
+        )
+
+    summaries: List[ConsultationSummary] = []
+    for consult in consultations:
+        peer_name = "Unknown"
+        peer_specialty = None
+
+        if role == "patient":
+            doctor = db.query(Doctor).filter(Doctor.id == consult.doctor_id).first()
+            if doctor:
+                peer_name = doctor.name
+                peer_specialty = doctor.specialty
+        else:
+            patient = db.query(Patient).filter(Patient.id == consult.patient_id).first()
+            if patient:
+                peer_name = patient.name
+
+        risk_level = None
+        if consult.symptom_report_id:
+            assessment = (
+                db.query(AIAssessment)
+                .filter(AIAssessment.symptom_report_id == consult.symptom_report_id)
+                .order_by(AIAssessment.created_at.desc())
+                .first()
+            )
+            if assessment:
+                risk_level = assessment.risk_level
+
+        summaries.append(
+            ConsultationSummary(
+                consultation_id=consult.id,
+                role=role,
+                peer_name=peer_name,
+                peer_specialty=peer_specialty,
+                channel=consult.channel,
+                status=consult.status,
+                started_at=consult.started_at,
+                ended_at=consult.ended_at,
+                symptom_report_id=consult.symptom_report_id,
+                risk_level=risk_level,
+            )
+        )
+
+    return ConsultationHistoryResponse(consultations=summaries)
+
+
+# ── Attachments (chat images / audio / documents) ─────────────────────────────
+
+def _attachment_dir(consultation_id: str, create: bool = True) -> Path:
+    directory = Path(settings.STORAGE_DIR) / "chat_attachments" / consultation_id
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _assert_participant(consultation: Consultation, user_id: str) -> None:
+    if user_id != consultation.patient_id and user_id != consultation.doctor_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this consultation",
+        )
+
+
+def _attachment_type(content_type: str, filename: str) -> str:
+    ctype = (content_type or "").lower()
+    suffix = Path(filename).suffix.lower()
+    if ctype.startswith("image/") or suffix in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        return "image"
+    if ctype.startswith("audio/") or suffix in {".m4a", ".aac", ".mp3", ".wav", ".ogg", ".opus"}:
+        return "voice"
+    return "document"
+
+
+@router.post(
+    "/consultations/{consultation_id}/attachments",
+    response_model=AttachmentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_attachment(
+    consultation_id: str,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Upload a chat attachment (image, voice note, or document).
+
+    The file is stored under STORAGE_DIR/chat_attachments/<consultation_id>/.
+    The client then sends a WebSocket message whose `content` is the returned
+    `file_path`, and the server persists it as a ChatMessage.
+    """
+    consultation = db.query(Consultation).filter(Consultation.id == consultation_id).first()
+    if not consultation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consultation not found")
+    _ensure_verified_if_doctor(current_user)
+    _assert_participant(consultation, current_user["user_id"])
+    if consultation.status == "closed":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Consultation is closed")
+
+    max_bytes = settings.MAX_UPLOAD_MB * 1024 * 1024
+    declared_size = getattr(file, "size", None)
+    if declared_size is not None and declared_size > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Attachment exceeds the {settings.MAX_UPLOAD_MB} MB limit",
+        )
+
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Attachment exceeds the {settings.MAX_UPLOAD_MB} MB limit",
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
+
+    original_name = Path(file.filename or "attachment").name
+    stored_name = f"{uuid.uuid4().hex}_{original_name}"
+    destination = _attachment_dir(consultation_id) / stored_name
+    destination.write_bytes(data)
+
+    relative_path = f"chat_attachments/{consultation_id}/{stored_name}"
+    return AttachmentUploadResponse(
+        file_path=relative_path,
+        file_name=original_name,
+        message_type=_attachment_type(file.content_type or "", original_name),
+        content_type=file.content_type,
+        size_bytes=len(data),
+    )
+
+
+@router.get("/consultations/{consultation_id}/attachments/{file_name}")
+async def download_attachment(
+    consultation_id: str,
+    file_name: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download an attachment; only consultation participants may read it."""
+    consultation = db.query(Consultation).filter(Consultation.id == consultation_id).first()
+    if not consultation:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consultation not found")
+    _ensure_verified_if_doctor(current_user)
+    _assert_participant(consultation, current_user["user_id"])
+
+    # Reject path traversal and anything that is not a plain stored filename.
+    if Path(file_name).name != file_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid file name")
+
+    directory = _attachment_dir(consultation_id, create=False).resolve()
+    path = (directory / file_name).resolve()
+    if directory not in path.parents or not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=file_name,
+    )
+
+
 @router.get("/consultations/{consultation_id}/messages", response_model=ChatMessageListResponse)
 async def get_messages(
     consultation_id: str,
@@ -237,6 +472,7 @@ async def get_messages(
 
     Only the participating patient or doctor may access this endpoint.
     """
+    _ensure_verified_if_doctor(current_user)
     consultation = db.query(Consultation).filter(Consultation.id == consultation_id).first()
     if not consultation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consultation not found")
@@ -249,7 +485,14 @@ async def get_messages(
 
     if before:
         # Cursor-based: find the reference message's timestamp, then return messages before it
-        ref_msg = db.query(ChatMessage).filter(ChatMessage.id == before).first()
+        ref_msg = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.id == before,
+                ChatMessage.consultation_id == consultation_id,
+            )
+            .first()
+        )
         if not ref_msg:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -306,6 +549,11 @@ async def get_doctor_queue(
         symptom_summary = "General consultation"
         risk_level = None
         is_emergency = False
+        assessment_id = None
+        possible_conditions = None
+        recommended_specialty = None
+        recommendation_text = None
+        ai_status = None
 
         if consult.symptom_report_id:
             sreport = db.query(SymptomReport).filter(SymptomReport.id == consult.symptom_report_id).first()
@@ -321,6 +569,18 @@ async def get_doctor_queue(
                 if assessment:
                     risk_level = assessment.risk_level
                     is_emergency = assessment.is_emergency
+                    assessment_id = assessment.id
+                    ai_status = assessment.ai_status
+                    recommended_specialty = assessment.recommended_specialty
+                    recommendation_text = assessment.recommendation_text
+                    if assessment.possible_conditions:
+                        try:
+                            possible_conditions = json.loads(assessment.possible_conditions)
+                        except (TypeError, ValueError):
+                            logger.warning(
+                                "Could not parse possible_conditions for assessment %s",
+                                assessment.id,
+                            )
 
         # Fetch most recent vitals for this symptom report (if any)
         vitals_out: Optional[VitalsOut] = None
@@ -349,6 +609,12 @@ async def get_doctor_queue(
                 is_emergency=is_emergency,
                 started_at=consult.started_at,
                 vitals=vitals_out,
+                assessment_id=assessment_id,
+                symptom_report_id=consult.symptom_report_id,
+                possible_conditions=possible_conditions,
+                recommended_specialty=recommended_specialty,
+                recommendation_text=recommendation_text,
+                ai_status=ai_status,
             )
         )
 
@@ -401,28 +667,21 @@ ws_router = APIRouter()
 
 
 @ws_router.websocket("/ws/chat/{consultation_id}")
-@router.websocket("/ws/chat/{consultation_id}")
 async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session = Depends(get_db)):
     """
     Bidirectional WebSocket chat endpoint.
 
     Client sends:
-      { "type": "text"|"voice"|"image", "content": "..." }
+      { "type": "text"|"voice"|"image"|"document", "content": "..." }
 
-    Server:
-      1. Authenticates user (token in ?token= query param or initial auth frame)
-      2. Verifies participation in the consultation
-      3. Persists each message as ChatMessage
-      4. Broadcasts to all room members
-      5. Sends push notification to the other party
-
-    Auth: token in query string (?token=...) or an initial JSON auth frame: { "token": "..." }
+    Auth: token in query string (?token=...) or an initial JSON auth frame.
+    The DB session is opened only around short operations — never held for the
+    lifetime of the socket (a long-lived session pins a pool connection).
     """
     await websocket.accept()
     token = websocket.query_params.get("token")
 
     try:
-        # If not provided in query param, read first frame
         if not token:
             first_msg = await websocket.receive_text()
             try:
@@ -432,46 +691,74 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
 
-        # Authenticate user
+        # Short-lived session for auth + participant lookup.
         try:
-            user_info = get_user_by_token(token, db)
-        except Exception as e:
-            logger.warning(f"WebSocket auth failed: {e}")
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+            try:
+                user_info = get_user_by_token(token, db)
+            except Exception as e:
+                logger.warning(f"WebSocket auth failed: {e}")
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
 
-        # Verify consultation and participation
-        consultation = db.query(Consultation).filter(Consultation.id == consultation_id).first()
-        if not consultation:
-            await websocket.send_json({"error": "consultation_not_found"})
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+            consultation = (
+                db.query(Consultation)
+                .filter(Consultation.id == consultation_id)
+                .first()
+            )
+            if not consultation:
+                await websocket.send_json({"error": "consultation_not_found"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
 
-        user_id = user_info["user_id"]
-        role = user_info["role"]
-        if user_id != consultation.patient_id and user_id != consultation.doctor_id:
-            await websocket.send_json({"error": "access_denied"})
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+            user_id = user_info["user_id"]
+            role = user_info["role"]
+            if (
+                role == "doctor"
+                and getattr(user_info.get("user"), "verification_status", None)
+                != "verified"
+            ):
+                await websocket.send_json({"error": "doctor_pending_verification"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            if user_id != consultation.patient_id and user_id != consultation.doctor_id:
+                await websocket.send_json({"error": "access_denied"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            if consultation.status == "closed":
+                await websocket.send_json({"error": "consultation_closed"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
 
-        if consultation.status == "closed":
-            await websocket.send_json({"error": "consultation_closed"})
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+            patient_id = consultation.patient_id
+            doctor_id = consultation.doctor_id
+            patient = db.query(Patient).filter(Patient.id == patient_id).first()
+            doctor = db.query(Doctor).filter(Doctor.id == doctor_id).first()
+            patient_name = patient.name if patient else "Patient"
+            doctor_name = doctor.name if doctor else "Doctor"
+            bind = db.get_bind()
+        finally:
+            db.close()
 
-        # Register connection in room manager (Milestone 3 hardened)
+        MessageSession = sessionmaker(bind=bind, autoflush=False)
+
         await manager.connect(consultation_id, websocket)
         logger.info(f"[WS] {role} {user_id} connected to consultation {consultation_id}")
 
-        # Look up names for push notifications
-        patient = db.query(Patient).filter(Patient.id == consultation.patient_id).first()
-        doctor = db.query(Doctor).filter(Doctor.id == consultation.doctor_id).first()
-        patient_name = patient.name if patient else "Patient"
-        doctor_name = doctor.name if doctor else "Doctor"
-
-        # Main message loop
+        recent_messages = deque(maxlen=10)
         while True:
             raw_text = await websocket.receive_text()
+            if len(raw_text) > 16_384:
+                await websocket.send_json({"error": "frame_too_large"})
+                continue
+
+            now = time.monotonic()
+            while recent_messages and now - recent_messages[0] > 10:
+                recent_messages.popleft()
+            if len(recent_messages) >= 10:
+                await websocket.send_json({"error": "rate_limited"})
+                continue
+            recent_messages.append(now)
+
             try:
                 payload = json.loads(raw_text)
                 msg_in = WsIncomingMessage(**payload)
@@ -480,45 +767,84 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
                 await websocket.send_json({"error": "invalid_message_format"})
                 continue
 
-            # Persist message
-            chat_msg = ChatMessage(
-                consultation_id=consultation_id,
-                sender_role=role,
-                message_type=msg_in.type,
-                text=msg_in.content if msg_in.type == "text" else None,
-                file_path=msg_in.content if msg_in.type in ["voice", "image", "document"] else None,
-            )
-            db.add(chat_msg)
-            db.commit()
-            db.refresh(chat_msg)
+            if msg_in.type == "text" and len(msg_in.content) > 4000:
+                await websocket.send_json({"error": "message_too_long"})
+                continue
+            if msg_in.type != "text" and len(msg_in.content) > 1024:
+                await websocket.send_json({"error": "invalid_attachment_path"})
+                continue
 
-            # Prepare broadcast payload
-            broadcast_payload = {
-                "id": chat_msg.id,
-                "consultation_id": consultation_id,
-                "sender_role": role,
-                "message_type": msg_in.type,
-                "text": chat_msg.text,
-                "file_path": chat_msg.file_path,
-                "timestamp": chat_msg.timestamp.isoformat(),
-            }
+            # Attachment messages must reference a file uploaded for THIS
+            # consultation. Never trust a client-supplied URL/absolute path.
+            if msg_in.type != "text":
+                expected_prefix = f"chat_attachments/{consultation_id}/"
+                if not msg_in.content.startswith(expected_prefix):
+                    await websocket.send_json({"error": "invalid_attachment_path"})
+                    continue
+                stored = Path(settings.STORAGE_DIR) / msg_in.content
+                try:
+                    resolved = stored.resolve()
+                    resolved.relative_to(
+                        (
+                            Path(settings.STORAGE_DIR)
+                            / "chat_attachments"
+                            / consultation_id
+                        ).resolve()
+                    )
+                except (ValueError, OSError):
+                    await websocket.send_json({"error": "invalid_attachment_path"})
+                    continue
+                if not resolved.is_file():
+                    await websocket.send_json({"error": "attachment_not_found"})
+                    continue
 
-            # Broadcast to all clients in the room
+            # Persist each message in a short-lived session.
+            try:
+                with MessageSession() as msg_db:
+                    chat_msg = ChatMessage(
+                        consultation_id=consultation_id,
+                        sender_role=role,
+                        message_type=msg_in.type,
+                        text=msg_in.content if msg_in.type == "text" else None,
+                        file_path=(
+                            msg_in.content
+                            if msg_in.type in ["voice", "image", "document"]
+                            else None
+                        ),
+                    )
+                    msg_db.add(chat_msg)
+                    msg_db.commit()
+                    msg_db.refresh(chat_msg)
+                    broadcast_payload = {
+                        "id": chat_msg.id,
+                        "consultation_id": consultation_id,
+                        "sender_role": role,
+                        "message_type": msg_in.type,
+                        "text": chat_msg.text,
+                        "file_path": chat_msg.file_path,
+                        "timestamp": chat_msg.timestamp.isoformat(),
+                    }
+            except Exception:
+                logger.exception("Could not persist chat message")
+                await websocket.send_json({"error": "message_not_saved"})
+                continue
+
             await manager.broadcast(consultation_id, broadcast_payload)
 
-            # Send push notification to the OTHER party
-            preview = (msg_in.content[:80] if msg_in.type == "text" else f"[{msg_in.type} message]")
+            preview = (
+                msg_in.content[:80]
+                if msg_in.type == "text"
+                else f"[{msg_in.type} message]"
+            )
             if role == "patient":
-                # Patient sent a message → notify doctor
                 await send_new_message_notification(
-                    doctor_id=consultation.doctor_id,
+                    doctor_id=doctor_id,
                     patient_name=patient_name,
                     preview=preview,
                 )
             elif role == "doctor":
-                # Doctor replied → notify patient
                 await send_doctor_responded_notification(
-                    patient_id=consultation.patient_id,
+                    patient_id=patient_id,
                     doctor_name=doctor_name,
                     preview=preview,
                 )

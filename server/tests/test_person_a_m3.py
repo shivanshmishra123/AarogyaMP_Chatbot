@@ -61,14 +61,18 @@ def _register_user(client: TestClient, role: str, phone: str, name: str) -> dict
 # ── 1. Structured Error Response Tests ────────────────────────────────────────
 
 def test_structured_error_404_not_found(client: TestClient):
-    """Calling non-existent endpoint or entity returns structured error with code and message."""
-    resp = client.get("/api/consultations/nonexistent-id/messages", headers={"Authorization": "Bearer fake"})
-    assert resp.status_code in (401, 403)
+    """A valid user requesting a missing entity gets a structured 404."""
+    pat = _register_user(client, "patient", "+91-9000000099", "Patient 404")
+    resp = client.get(
+        "/api/consultations/nonexistent-id/messages",
+        headers={"Authorization": f"Bearer {pat['access_token']}"},
+    )
+    assert resp.status_code == 404
     data = resp.json()
     assert "detail" in data
     assert "error" in data
-    assert data["error"]["status_code"] in (401, 403)
-    assert "code" in data["error"]
+    assert data["error"]["status_code"] == 404
+    assert data["error"]["code"] == "NOT_FOUND"
 
 
 def test_structured_error_422_validation(client: TestClient):
@@ -133,6 +137,9 @@ def test_websocket_room_closed_on_consultation_close(client: TestClient):
         frame = ws.receive_json()
         assert frame["event"] == "consultation_closed"
         assert frame["consultation_id"] == consult_id
+
+    from app.routers.consultations import manager
+    assert consult_id not in manager.rooms
 
 
 def test_websocket_chat_concurrent_broadcast(client: TestClient):

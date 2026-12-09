@@ -4,9 +4,11 @@ Person A owns this file.
 
 Milestone 2/4 Architecture:
 - Primary transport: Self-hosted ntfy server (Docker sidecar).
-  Topics:
-    - Doctor notifications -> topic: "aarogyamp-doctor-{doctor_id}"
-    - Patient notifications -> topic: "aarogyamp-patient-{patient_id}"
+  Topics are HMAC-derived from JWT_SECRET and the user's role/id:
+    - Doctor notifications -> topic_for("doctor", doctor_id)
+    - Patient notifications -> topic_for("patient", patient_id)
+  The app fetches its topic from GET /api/notifications/topic; never guess it
+  from a bare user id (topics are effectively passwords).
   No accounts or external credentials needed. Clients subscribe over HTTP SSE or WebSocket.
 
 - Legacy/Fallback transport: Firebase Cloud Messaging (FCM).
@@ -14,6 +16,8 @@ Milestone 2/4 Architecture:
 
 No notification failure should ever propagate up and break the main request path.
 """
+import hashlib
+import hmac
 import json
 import logging
 import httpx
@@ -23,6 +27,22 @@ logger = logging.getLogger(__name__)
 
 # FCM Legacy HTTP API endpoint (works with server key)
 _FCM_SEND_URL = "https://fcm.googleapis.com/fcm/send"
+
+
+def topic_for(role: str, user_id: str) -> str:
+    """
+    Derive an unguessable ntfy topic from the server secret.
+
+    Topics are effectively passwords: anyone who knows one can read its
+    messages (and publish into it) unless ntfy ACLs are configured. Do not use
+    a bare user id. The app fetches its topic from GET /api/notifications/topic.
+    """
+    digest = hmac.new(
+        (settings.NOTIFY_HMAC_KEY or settings.JWT_SECRET).encode("utf-8"),
+        f"{role}:{user_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:24]
+    return f"aarogyamp-{role}-{digest}"
 
 
 # ── ntfy (Self-Hosted) Dispatch ────────────────────────────────────────────────
@@ -154,7 +174,7 @@ async def send_new_message_notification(doctor_id: str, patient_name: str, previ
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(
-        topic=f"aarogyamp-doctor-{doctor_id}",
+        topic=topic_for("doctor", doctor_id),
         title=title_text,
         body=body_text,
         priority="default",
@@ -182,7 +202,7 @@ async def send_queue_notification(doctor_id: str, patient_name: str) -> None:
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(
-        topic=f"aarogyamp-doctor-{doctor_id}",
+        topic=topic_for("doctor", doctor_id),
         title=title_text,
         body=body_text,
         priority="high",
@@ -210,7 +230,7 @@ async def send_doctor_responded_notification(patient_id: str, doctor_name: str, 
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(
-        topic=f"aarogyamp-patient-{patient_id}",
+        topic=topic_for("patient", patient_id),
         title=title_text,
         body=body_text,
         priority="default",

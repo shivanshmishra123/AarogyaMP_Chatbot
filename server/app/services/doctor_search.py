@@ -52,10 +52,14 @@ def search_doctors(
 
     for doc in doctors:
         distance: Optional[float] = None
-        if lat is not None and lng is not None and doc.latitude is not None and doc.longitude is not None:
-            distance = haversine_km(lat, lng, doc.latitude, doc.longitude)
-            if radius_km is not None and distance > radius_km:
-                continue  # outside the requested radius
+        if lat is not None and lng is not None:
+            if doc.latitude is None or doc.longitude is None:
+                if radius_km is not None:
+                    continue  # cannot prove it is inside the requested radius
+            else:
+                distance = haversine_km(lat, lng, doc.latitude, doc.longitude)
+                if radius_km is not None and distance > radius_km:
+                    continue  # outside the requested radius
 
         # Parse availability JSON if string
         avail = None
@@ -75,6 +79,8 @@ def search_doctors(
             "email": doc.email,
             "hospital": doc.hospital,
             "address": doc.address,
+            "latitude": doc.latitude,
+            "longitude": doc.longitude,
             "availability": avail,
             "verification_status": "verified",
         }

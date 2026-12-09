@@ -10,6 +10,8 @@ Enforces server-side that only verified doctors are returned.
 """
 from typing import Optional
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -22,7 +24,7 @@ router = APIRouter()
 
 
 @router.get("", response_model=DoctorListResponse)
-async def list_doctors(
+def list_doctors(
     specialty: Optional[str] = Query(None, description="Filter by doctor specialty"),
     lat: Optional[float] = Query(None, description="Patient latitude for distance calculation"),
     lng: Optional[float] = Query(None, description="Patient longitude for distance calculation"),
@@ -33,6 +35,11 @@ async def list_doctors(
     List nearby verified doctors with optional specialty and radius filters.
     Strictly returns verified doctors only.
     """
+    if radius_km is not None and (lat is None or lng is None):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="radius_km requires both lat and lng",
+        )
     doctors_data = search_doctors(
         db=db,
         specialty=specialty,
@@ -45,7 +52,7 @@ async def list_doctors(
 
 
 @router.get("/{doctor_id}", response_model=DoctorDetailResponse)
-async def get_doctor(
+def get_doctor(
     doctor_id: str,
     db: Session = Depends(get_db),
 ):
@@ -66,6 +73,13 @@ async def get_doctor(
             detail="Doctor not found or not yet verified",
         )
 
+    availability = None
+    if doc.availability:
+        try:
+            availability = json.loads(doc.availability) if isinstance(doc.availability, str) else doc.availability
+        except Exception:
+            availability = None
+
     return DoctorOut(
         id=doc.id,
         name=doc.name,
@@ -76,6 +90,8 @@ async def get_doctor(
         email=doc.email,
         hospital=doc.hospital,
         address=doc.address,
-        availability=None,  # TODO: parse JSON if needed
+        latitude=doc.latitude,
+        longitude=doc.longitude,
+        availability=availability,
         verification_status=doc.verification_status,
     )

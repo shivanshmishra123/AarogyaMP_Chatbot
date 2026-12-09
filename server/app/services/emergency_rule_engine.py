@@ -122,7 +122,15 @@ def _check_keyword_match(raw_text: str) -> Optional[dict]:
     If keyword list is empty, no trigger fires (safe default).
     """
     rule = _get_rule("EMG_KEYWORD_MATCH")
-    keywords: List[str] = rule.get("keywords", [])
+    # `keywords` is the active clinician-approved list. `keywords_hi` and
+    # `keywords_en_extra` are optional extension lists that a clinician can
+    # approve and add without a code change.
+    keywords: List[str] = (
+        rule.get("keywords", [])
+        + rule.get("keywords_en_extra", [])
+        + rule.get("keywords_hi", [])
+        + rule.get("keywords_hinglish", [])
+    )
     if not keywords:
         return None
 

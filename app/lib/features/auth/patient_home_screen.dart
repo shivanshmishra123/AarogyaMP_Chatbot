@@ -47,7 +47,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
     final auth = ref.watch(authProvider);
     final patientName = (auth.name != null && auth.name!.isNotEmpty)
         ? auth.name!
-        : (isHindi ? 'रामेश्वर जी' : 'Rameshwar Ji');
+        : (isHindi ? 'मरीज़' : 'Patient');
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -190,7 +190,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                isHindi ? 'सक्रिय स्वास्थ्य मित्र' : 'Active Health ID',
+                                isHindi ? 'रोगी प्रोफ़ाइल' : 'Patient Profile',
                                 style: const TextStyle(
                                   fontFamily: 'NotoSans',
                                   fontSize: 11,
@@ -217,7 +217,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                               const Icon(Icons.location_on, color: AppColors.primary, size: 16),
                               const SizedBox(width: 4),
                               Text(
-                                isHindi ? 'भोपाल, मध्य प्रदेश' : 'Bhopal, MP',
+                                isHindi ? 'स्थान सेट नहीं' : 'Location not set',
                                 style: const TextStyle(
                                   fontFamily: 'NotoSans',
                                   fontSize: 13,
@@ -237,25 +237,14 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                           radius: 28,
                           backgroundColor: AppColors.primaryLight,
                           child: Text(
-                            patientName.substring(0, 1).toUpperCase(),
+                            patientName.isEmpty
+                                ? '?'
+                                : patientName.substring(0, 1).toUpperCase(),
                             style: const TextStyle(
                               fontFamily: 'NotoSans',
                               fontSize: 22,
                               fontWeight: FontWeight.w700,
                               color: AppColors.primary,
-                            ),
-                          ),
-                        ),
-                        const Positioned(
-                          bottom: -2,
-                          right: -2,
-                          child: CircleAvatar(
-                            radius: 10,
-                            backgroundColor: Colors.white,
-                            child: Icon(
-                              Icons.verified_rounded,
-                              color: AppColors.primary,
-                              size: 18,
                             ),
                           ),
                         ),
@@ -510,35 +499,35 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                     ),
                     const SizedBox(height: 14),
 
-                    // 4-Column Vitals Metric Preview Grid
+                    // Vitals preview — values are only shown after a real submission.
                     Row(
                       children: [
                         _VitalPill(
                           label: isHindi ? 'रक्तचाप' : 'BP',
-                          value: '120/80',
-                          unit: 'mmHg',
-                          color: AppColors.primary,
+                          value: '--',
+                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
+                          color: AppColors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 8),
                         _VitalPill(
                           label: isHindi ? 'शुगर' : 'Sugar',
-                          value: '104',
-                          unit: 'mg/dL',
-                          color: AppColors.primary,
+                          value: '--',
+                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
+                          color: AppColors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 8),
                         _VitalPill(
                           label: isHindi ? 'ऑक्सीजन' : 'SpO2',
-                          value: '98%',
-                          unit: isHindi ? 'सामान्य' : 'Normal',
-                          color: AppColors.primary,
+                          value: '--',
+                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
+                          color: AppColors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 8),
                         _VitalPill(
                           label: isHindi ? 'तापमान' : 'Temp',
-                          value: '98.4°',
-                          unit: '°F',
-                          color: AppColors.primary,
+                          value: '--',
+                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
+                          color: AppColors.onSurfaceVariant,
                         ),
                       ],
                     ),
@@ -561,7 +550,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                           ),
                         ),
                         ElevatedButton.icon(
-                          onPressed: () => context.push(Routes.vitals),
+                          onPressed: () => context.push(Routes.symptomText),
                           icon: const Icon(Icons.edit_outlined, size: 14),
                           label: Text(
                             isHindi ? 'दर्ज करें' : 'Update',

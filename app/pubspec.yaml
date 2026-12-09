@@ -4,8 +4,8 @@ publish_to: "none"
 version: 1.0.0+1
 
 environment:
-  sdk: ">=3.0.0 <4.0.0"
-  flutter: ">=3.10.0"
+  sdk: ">=3.12.0 <4.0.0"
+  flutter: ">=3.44.0"
 
 dependencies:
   flutter:
@@ -39,7 +39,9 @@ dependencies:
 
   # Maps & location
   geolocator: ^12.0.0
-  google_maps_flutter: ^2.9.0
+  # OpenStreetMap tiles (no API key) for the doctor map screen
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
 
   # Push notifications (ntfy.sh self-hosted — wired in M4, see Reference §15)
   # No firebase_core / firebase_messaging — see AAROGYAMP-REFERENCE.md §15 for rationale.
@@ -55,6 +57,7 @@ dependencies:
   permission_handler: ^11.3.1
   url_launcher: ^6.3.0
   google_fonts: ^6.2.1
+  open_filex: ^5.0.0
 
 dev_dependencies:
   flutter_test:

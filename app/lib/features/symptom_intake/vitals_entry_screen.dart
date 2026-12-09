@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/services/assessment_service.dart';
+import '../../core/providers/auth_provider.dart';
 import '../../core/providers/locale_provider.dart';
 import '../../core/router/app_router.dart';
 import '../../widgets/shared_widgets.dart';
@@ -29,12 +30,13 @@ class VitalsEntryScreen extends ConsumerStatefulWidget {
 
 class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _tempController = TextEditingController(text: '98.6');
-  final _bpSysController = TextEditingController(text: '120');
-  final _bpDiaController = TextEditingController(text: '80');
-  final _hrController = TextEditingController(text: '76');
-  final _spo2Controller = TextEditingController(text: '98');
-  final _respController = TextEditingController();
+  final _tempController = TextEditingController();
+  final _bpSysController = TextEditingController();
+  final _bpDiaController = TextEditingController();
+  final _hrController = TextEditingController();
+  final _spo2Controller = TextEditingController();
+  final _ageController = TextEditingController();
+  final _durationController = TextEditingController();
 
   String _tempUnit = 'F'; // 'F' or 'C'
   bool _isLoading = false;
@@ -46,7 +48,8 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     _bpDiaController.dispose();
     _hrController.dispose();
     _spo2Controller.dispose();
-    _respController.dispose();
+    _ageController.dispose();
+    _durationController.dispose();
     super.dispose();
   }
 
@@ -119,11 +122,100 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     if (_spo2Controller.text.isNotEmpty) {
       vitals['spo2_pct'] = int.tryParse(_spo2Controller.text);
     }
+    if (_ageController.text.isNotEmpty) {
+      vitals['age'] = int.tryParse(_ageController.text);
+    }
     return vitals;
+  }
+
+  /// Client-side mirror of server vitals_validator sanity bounds.
+  /// These are NOT clinical thresholds — they only catch obvious typos.
+  String? _validateVitals() {
+    final isHindi = ref.read(isHindiProvider);
+    String msg(String en, String hi) => isHindi ? hi : en;
+
+    final tempRaw = double.tryParse(_tempController.text.trim());
+    if (_tempController.text.trim().isNotEmpty && tempRaw == null) {
+      return msg('Please enter a valid temperature.', 'कृपया मान्य तापमान दर्ज करें।');
+    }
+    if (tempRaw != null) {
+      final tempF = _tempUnit == 'C' ? ((tempRaw * 9) / 5) + 32 : tempRaw;
+      if (tempF < 80 || tempF > 115) {
+        return msg(
+          'Temperature looks invalid (plausible range 80–115°F).',
+          'तापमान अमान्य लगता है (80–115°F)।',
+        );
+      }
+    }
+
+    final hr = int.tryParse(_hrController.text.trim());
+    if (_hrController.text.trim().isNotEmpty && hr == null) {
+      return msg('Please enter a valid heart rate.', 'कृपया मान्य हृदय गति दर्ज करें।');
+    }
+    if (hr != null && (hr < 20 || hr > 250)) {
+      return msg(
+        'Heart rate looks invalid (plausible range 20–250 bpm).',
+        'हृदय गति अमान्य लगती है (20–250 bpm)।',
+      );
+    }
+
+    final sysText = _bpSysController.text.trim();
+    final diaText = _bpDiaController.text.trim();
+    if (sysText.isNotEmpty || diaText.isNotEmpty) {
+      final sys = int.tryParse(sysText);
+      final dia = int.tryParse(diaText);
+      if (sys == null || dia == null) {
+        return msg(
+          'Blood pressure needs both systolic and diastolic numbers.',
+          'रक्तचाप के लिए ऊपरी और निचली दोनों संख्याएँ आवश्यक हैं।',
+        );
+      }
+      if (sys < 50 || sys > 250 || dia < 20 || dia > 150) {
+        return msg(
+          'Blood pressure looks invalid (systolic 50–250, diastolic 20–150).',
+          'रक्तचाप अमान्य लगता है (सिस्टोलिक 50–250, डायस्टोलिक 20–150)।',
+        );
+      }
+      if (sys <= dia) {
+        return msg(
+          'Systolic pressure must be higher than diastolic.',
+          'ऊपरी रक्तचाप निचले से अधिक होना चाहिए।',
+        );
+      }
+    }
+
+    final spo2 = int.tryParse(_spo2Controller.text.trim());
+    if (_spo2Controller.text.trim().isNotEmpty && spo2 == null) {
+      return msg('Please enter a valid SpO₂ value.', 'कृपया मान्य SpO₂ दर्ज करें।');
+    }
+    if (spo2 != null && (spo2 < 50 || spo2 > 100)) {
+      return msg(
+        'SpO₂ looks invalid (plausible range 50–100%).',
+        'SpO₂ अमान्य लगता है (50–100%)।',
+      );
+    }
+
+    final age = int.tryParse(_ageController.text.trim());
+    if (_ageController.text.trim().isNotEmpty && (age == null || age < 0 || age > 120)) {
+      return msg('Please enter a valid age (0–120).', 'कृपया मान्य आयु दर्ज करें (0–120)।');
+    }
+
+    return null;
   }
 
   Future<void> _submitWithVitals() async {
     if (_formKey.currentState?.validate() == false) return;
+    final validationError = _validateVitals();
+    if (validationError != null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(validationError),
+          backgroundColor: AppColors.emergencyRed,
+        ),
+      );
+      return;
+    }
     await _executeAssessment(_buildVitals());
   }
 
@@ -138,8 +230,14 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
             rawText: widget.rawText,
             inputMode: widget.inputMode,
             vitals: (vitals != null && vitals.isNotEmpty) ? vitals : null,
+            durationText: _durationController.text.trim().isEmpty
+                ? null
+                : _durationController.text.trim(),
           );
       if (!mounted) return;
+      // `assessment_id` doubles as the linked symptom_report_id, so the next
+      // consultation can attach this AI read to the doctor's queue.
+      ref.read(authProvider.notifier).setLastSymptomReportId(result.assessmentId);
       if (result.isEmergency) {
         context.push(Routes.emergency, extra: result);
       } else {
@@ -150,13 +248,26 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
       }
     } catch (e) {
       if (!mounted) return;
+      final raw = e.toString();
+      final isHindi = ref.read(isHindiProvider);
+      final message = raw.contains('400')
+          ? (isHindi
+              ? 'कृपया दर्ज किए गए माप जाँचें और पुनः प्रयास करें।'
+              : 'Please check the vitals you entered and try again.')
+          : raw.contains('401')
+              ? (isHindi
+                  ? 'सत्र समाप्त हो गया। कृपया दोबारा लॉगिन करें।'
+                  : 'Session expired. Please log in again.')
+              : raw.contains('503')
+                  ? (isHindi
+                      ? 'मूल्यांकन सहेजा नहीं जा सका। कृपया पुनः प्रयास करें।'
+                      : 'The assessment could not be saved. Please try again.')
+                  : (isHindi
+                      ? 'सर्वर से संपर्क नहीं हो सका। कृपया पुनः प्रयास करें।'
+                      : 'Could not reach the server. Please try again.');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            ref.read(isHindiProvider)
-                ? 'मूल्यांकन त्रुटि: ${e.toString()}'
-                : 'Assessment error: ${e.toString()}',
-          ),
+          content: Text(message),
           backgroundColor: AppColors.emergencyRed,
         ),
       );
@@ -219,8 +330,8 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                       _buildSpo2Card(isHindi),
                       const SizedBox(height: 14),
 
-                      // 5. Respiratory Rate Card
-                      _buildRespiratoryCard(isHindi),
+                      // 5. Age & Symptom Duration (optional context for the AI)
+                      _buildContextCard(isHindi),
                       const SizedBox(height: 14),
 
                       // Quick Context Card
@@ -387,6 +498,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                             color: Color(0xFF0A1F1E),
                           ),
                           decoration: const InputDecoration(
+                            hintText: '--',
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -415,16 +527,22 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
-                      isElevated
-                          ? (isHindi ? 'हल्का बढ़ा हुआ' : 'Slightly elevated')
-                          : (isHindi
-                              ? 'सामान्य (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'
-                              : 'Normal (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'),
+                      val == null
+                          ? (isHindi ? 'दर्ज नहीं' : 'Not entered')
+                          : isElevated
+                              ? (isHindi ? 'हल्का बढ़ा हुआ' : 'Slightly elevated')
+                              : (isHindi
+                                  ? 'सामान्य (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'
+                                  : 'Normal (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'),
                       style: TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
-                        color: isElevated ? const Color(0xFF93000A) : AppColors.primary,
+                        color: val == null
+                            ? AppColors.onSurfaceVariant
+                            : isElevated
+                                ? const Color(0xFF93000A)
+                                : AppColors.primary,
                       ),
                     ),
                   ),
@@ -850,14 +968,20 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      isLow
-                          ? (isHindi ? 'सतर्कता (<95%)' : 'Low (<95%)')
-                          : (isHindi ? 'सुरक्षित (95% - 100%)' : 'Safe (95% - 100%)'),
+                      val == null
+                          ? (isHindi ? 'दर्ज नहीं' : 'Not entered')
+                          : isLow
+                              ? (isHindi ? 'सतर्कता (<95%)' : 'Low (<95%)')
+                              : (isHindi ? 'सुरक्षित (95% - 100%)' : 'Safe (95% - 100%)'),
                       style: TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 10,
                         fontWeight: FontWeight.w700,
-                        color: isLow ? const Color(0xFF93000A) : AppColors.primary,
+                        color: val == null
+                            ? AppColors.onSurfaceVariant
+                            : isLow
+                                ? const Color(0xFF93000A)
+                                : AppColors.primary,
                       ),
                     ),
                   ),
@@ -890,8 +1014,8 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     );
   }
 
-  // ── 5. Respiratory Rate Card ──────────────────────────────────────────────
-  Widget _buildRespiratoryCard(bool isHindi) {
+  // ── 5. Age & Symptom Duration (optional context for the AI) ───────────────
+  Widget _buildContextCard(bool isHindi) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -903,74 +1027,50 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.air_rounded, color: AppColors.primary, size: 22),
-                  const SizedBox(width: 8),
-                  Text(
-                    isHindi ? 'श्वसन दर' : 'Respiratory Rate',
-                    style: const TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF0A1F1E),
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCF2F0),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  isHindi ? 'श्वास/मिनट' : 'breaths/min',
-                  style: const TextStyle(fontFamily: 'NotoSans', fontSize: 11, color: Color(0xFF3E4943)),
+              const Icon(Icons.person_outline_rounded, color: AppColors.primary, size: 22),
+              const SizedBox(width: 8),
+              Text(
+                isHindi ? 'अतिरिक्त जानकारी (वैकल्पिक)' : 'Additional Context (optional)',
+                style: const TextStyle(
+                  fontFamily: 'NotoSans',
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0A1F1E),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-
-          Center(
-            child: Container(
-              width: 100,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE1F8F6),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: TextField(
-                controller: _respController,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontFamily: 'NotoSans',
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF0A1F1E),
-                ),
-                decoration: const InputDecoration(
-                  hintText: '--',
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  filled: false,
-                  contentPadding: EdgeInsets.symmetric(vertical: 4),
-                  isDense: true,
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _ageController,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                    labelText: isHindi ? 'आयु (वर्ष)' : 'Age (years)',
+                    hintText: '42',
+                    filled: false,
+                    isDense: true,
+                  ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Center(
-            child: Text(
-              isHindi ? 'सामान्य वयस्क: 12-20' : 'Typical adult: 12-20',
-              style: const TextStyle(fontFamily: 'NotoSans', fontSize: 11, color: Color(0xFF6E7A73)),
-            ),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _durationController,
+                  decoration: InputDecoration(
+                    labelText: isHindi ? 'लक्षण कब से?' : 'Symptom duration',
+                    hintText: isHindi ? 'जैसे: 2 दिन' : 'e.g. 2 days',
+                    filled: false,
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/models/assessment_model.dart';
@@ -17,8 +18,6 @@ class AssessmentResultScreen extends StatefulWidget {
 }
 
 class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
-  bool _pdfSaved = false;
-
   @override
   Widget build(BuildContext context) {
     final hasScope = context.findAncestorWidgetOfExactType<ProviderScope>() != null;
@@ -72,7 +71,7 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                       const Icon(Icons.verified_user_outlined, size: 16, color: AppColors.primary),
                       const SizedBox(width: 5),
                       Text(
-                        isHindi ? 'आयुष्मान भारत (ABDM) अनुरूप' : 'ABDM Compliant',
+                        isHindi ? 'AI-सहायित मूल्यांकन' : 'AI-assisted assessment',
                         style: const TextStyle(
                           fontFamily: 'NotoSans',
                           fontSize: 11,
@@ -277,7 +276,10 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  result.recommendationText ?? 'डॉक्टर से परामर्श लें और पर्याप्त विश्राम करें।',
+                                  result.recommendationText ??
+                                      (isHindi
+                                          ? 'कोई सुझाव उपलब्ध नहीं।'
+                                          : 'No recommendation was returned.'),
                                   style: const TextStyle(
                                     fontFamily: 'NotoSans',
                                     fontSize: 12,
@@ -610,68 +612,25 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
               ),
               const SizedBox(height: 10),
 
-              // CTA 2: 2-Column Split: Save PDF & Show QR Code
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () {
-                        setState(() => _pdfSaved = true);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(isHindi ? 'मूल्यांकन रिपोर्ट PDF सहेजी गई!' : 'Assessment report saved as PDF!'),
-                            backgroundColor: AppColors.primary,
-                            duration: const Duration(seconds: 2),
-                          ),
-                        );
-                      },
-                      icon: Icon(
-                        _pdfSaved ? Icons.check_circle_rounded : Icons.download_rounded,
-                        size: 18,
-                        color: _pdfSaved ? AppColors.primary : AppColors.onSurface,
-                      ),
-                      label: Text(
-                        _pdfSaved
-                            ? (isHindi ? 'सहेजा गया!' : 'Saved!')
-                            : (isHindi ? 'रिपोर्ट सहेजें' : 'Save PDF'),
-                        style: const TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.onSurface,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 46),
-                        backgroundColor: Colors.white,
-                        side: const BorderSide(color: AppColors.surfaceBorder),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
+              // CTA 2: Copy a plain-text summary (works offline, no fake PDF/QR)
+              OutlinedButton.icon(
+                onPressed: () => _copySummary(result, isHindi),
+                icon: const Icon(Icons.copy_all_rounded, size: 18, color: AppColors.secondary),
+                label: Text(
+                  isHindi ? 'सारांश कॉपी करें' : 'Copy Summary',
+                  style: const TextStyle(
+                    fontFamily: 'NotoSans',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.secondary,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => _showQrModal(context, result.assessmentId, isHindi),
-                      icon: const Icon(Icons.qr_code_2_rounded, size: 18, color: AppColors.secondary),
-                      label: Text(
-                        isHindi ? 'QR कोड दिखाएं' : 'Show QR Code',
-                        style: const TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.secondary,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 46),
-                        backgroundColor: Colors.white,
-                        side: const BorderSide(color: AppColors.surfaceBorder),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(double.infinity, 46),
+                  backgroundColor: Colors.white,
+                  side: const BorderSide(color: AppColors.surfaceBorder),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
               ),
               const SizedBox(height: 10),
 
@@ -699,64 +658,40 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
     );
   }
 
-  void _showQrModal(BuildContext context, String assessmentId, bool isHindi) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Column(
-          children: [
-            const Icon(Icons.qr_code_rounded, size: 40, color: AppColors.primary),
-            const SizedBox(height: 8),
-            Text(
-              isHindi ? 'ABDM टोकन QR कोड' : 'ABDM Token QR Code',
-              style: const TextStyle(fontFamily: 'NotoSans', fontSize: 16, fontWeight: FontWeight.w700),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              isHindi
-                  ? 'क्लिनिक या PHC रिसेप्शन पर यह QR स्कैन कराएं ताकि आपका मूल्यांकन सीधे डॉक्टर के डैशबोर्ड पर साझा हो सके।'
-                  : 'Scan this QR code at the clinic or PHC reception to share your assessment directly with the doctor.',
-              style: const TextStyle(fontFamily: 'NotoSans', fontSize: 12, color: AppColors.onSurfaceVariant),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(Icons.qr_code_2_rounded, size: 140, color: AppColors.onSurface),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '${isHindi ? 'टोकन' : 'Token'}: MP-ABDM-${assessmentId.length >= 8 ? assessmentId.substring(0, 8).toUpperCase() : assessmentId.toUpperCase()}',
-              style: const TextStyle(
-                fontFamily: 'NotoSans',
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: AppColors.primary,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(double.infinity, 42),
-            ),
-            child: Text(isHindi ? 'बंद करें' : 'Close'),
-          ),
-        ],
+  /// Builds a plain-text summary the patient can paste into any messaging app
+  /// or show to a doctor. Replaces the previous fake PDF/QR affordances.
+  Future<void> _copySummary(AssessmentResult result, bool isHindi) async {
+    final buffer = StringBuffer()
+      ..writeln(isHindi ? 'आरोग्यएमपी मूल्यांकन सारांश' : 'AarogyaMP assessment summary')
+      ..writeln('${isHindi ? 'जोखिम स्तर' : 'Risk level'}: ${result.riskLevel}');
+
+    if (result.possibleConditions != null && result.possibleConditions!.isNotEmpty) {
+      buffer.writeln(isHindi ? 'संभावित कारण:' : 'Possible conditions:');
+      for (final condition in result.possibleConditions!) {
+        buffer.writeln('- ${condition.name} (${condition.likelihood})');
+      }
+    }
+
+    if (result.recommendedSpecialty != null) {
+      buffer.writeln('${isHindi ? 'सुझाई गई विशेषज्ञता' : 'Recommended specialty'}: ${result.recommendedSpecialty}');
+    }
+    if (result.recommendationText != null) {
+      buffer.writeln('${isHindi ? 'सलाह' : 'Recommendation'}: ${result.recommendationText}');
+    }
+
+    buffer.writeln(
+      isHindi
+          ? 'यह एक AI-जनित संभावित-स्थिति रिपोर्ट है, कोई चिकित्सा निदान नहीं। अंतिम निर्णय डॉक्टर का होता है।'
+          : 'This is an AI-generated possible-conditions read, not a medical diagnosis. A doctor makes the final call.',
+    );
+
+    await Clipboard.setData(ClipboardData(text: buffer.toString()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(isHindi ? 'सारांश कॉपी हो गया' : 'Summary copied to clipboard'),
+        backgroundColor: AppColors.primary,
+        duration: const Duration(seconds: 2),
       ),
     );
   }

@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/locale_provider.dart';
 import '../../core/router/app_router.dart';
+import '../../core/services/consultation_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../widgets/shared_widgets.dart';
 
@@ -17,11 +18,21 @@ class ConsultationHistoryScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
     final auth = ref.watch(authProvider);
     final isHindi = ref.watch(isHindiProvider);
-    final history = auth.consultations.isNotEmpty
+
+    final localHistory = auth.consultations.isNotEmpty
         ? auth.consultations
         : ref.read(authProvider.notifier).getConsultationHistory();
+    final liveAsync =
+        useMocks ? null : ref.watch(consultationHistoryProvider);
+    final List<Map<String, dynamic>> history = useMocks
+        ? localHistory
+        : (liveAsync?.valueOrNull
+                ?.map((summary) => summary.toLegacyMap())
+                .toList() ??
+            const []);
 
     return Scaffold(
       backgroundColor: const Color(0xFFE7FEFC),
@@ -75,7 +86,43 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                 ),
               ),
 
-              if (history.isEmpty)
+              if (!useMocks && liveAsync!.isLoading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 40),
+                  child: Center(
+                    child: CircularProgressIndicator(color: AppColors.primary),
+                  ),
+                )
+              else if (!useMocks && liveAsync!.hasError)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFDDE7E4)),
+                  ),
+                  child: Column(
+                    children: [
+                      const Icon(Icons.cloud_off_rounded,
+                          size: 36, color: AppColors.outlineVariant),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Could not load consultation history.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontFamily: 'NotoSans', fontSize: 13),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            ref.invalidate(consultationHistoryProvider),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                )
+              else if (history.isEmpty)
                 _buildEmptyState(context, isHindi)
                     else
                       Padding(
@@ -140,7 +187,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                 Row(
                   children: [
                     Text(
-                      'आयुष्मान भारत डिजिटल मिशन (ABDM)',
+                      'स्वास्थ्य रिकॉर्ड',
                       style: TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 13,
@@ -152,7 +199,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                 ),
                 SizedBox(height: 2),
                 Text(
-                  'आपके सभी परामर्श व डिजिटल पर्चे सुरक्षित रूप से आयुष्मान भारत हेल्थ एकाउंट (ABHA) से लिंक हैं।',
+                      'आपके परामर्श रिकॉर्ड इस ऐप के बैकएंड में सुरक्षित रूप से संग्रहीत हैं।',
                   style: TextStyle(
                     fontFamily: 'NotoSans',
                     fontSize: 11,
@@ -247,6 +294,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
     DateTime? dt;
     if (rawDate != null) dt = DateTime.tryParse(rawDate);
     final dateStr = dt != null ? DateFormat('MMM d, y · h:mm a').format(dt) : 'Recent';
+    final isDoctor = item['isDoctor'] != false;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -269,7 +317,10 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                 );
             context.push(
               Routes.chat.replaceAll(':consultationId', consultationId),
-              extra: {'doctorName': doctorName},
+              extra: {
+                'doctorName': doctorName,
+                'readOnly': item['status'] == 'closed',
+              },
             );
           },
           child: Padding(
@@ -305,7 +356,9 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                             ),
                           ),
                           const SizedBox(width: 4),
-                          const Icon(Icons.verified_rounded, size: 14, color: AppColors.primary),
+                          if (isDoctor)
+                            const Icon(Icons.verified_rounded,
+                                size: 14, color: AppColors.primary),
                         ],
                       ),
                       const SizedBox(height: 2),
@@ -387,7 +440,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                   Icon(Icons.monitor_heart_rounded, size: 18, color: AppColors.primary),
                   SizedBox(width: 6),
                   Text(
-                    'डिजिटल स्वास्थ्य पर्ची अभिलेख',
+                    'मूल्यांकन रिकॉर्ड',
                     style: TextStyle(
                       fontFamily: 'NotoSans',
                       fontSize: 13,
@@ -404,7 +457,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: const Text(
-                  'FHIR v4.0.1',
+                  'स्थानीय रिकॉर्ड',
                   style: TextStyle(
                     fontFamily: 'NotoSans',
                     fontSize: 10,
@@ -417,7 +470,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'सभी पूर्व प्राथमिक जांच रिकॉर्ड एनडीएचएम (NDHM) मानकों के अनुसार एन्क्रिप्टेड हैं। डॉक्टर को दिखाने के लिए QR कोड शेयर कर सकते हैं।',
+            'परामर्श रिकॉर्ड आपके बैकएंड पर संग्रहीत हैं। डॉक्टर को दिखाने के लिए आप मूल्यांकन का सारांश कॉपी कर सकते हैं।',
             style: TextStyle(
               fontFamily: 'NotoSans',
               fontSize: 11,

@@ -1,0 +1,16 @@
+# GPU override for NVIDIA servers.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# Prerequisites on the host:
+#   1. NVIDIA driver installed (`nvidia-smi` works)
+#   2. NVIDIA Container Toolkit installed
+#   3. `docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi` works
+#   4. Docker Compose v2.30+ (for `gpus: all`)
+#
+# Without this override Ollama runs on CPU even when the host has a GPU.
+
+services:
+  ollama:
+    gpus: all

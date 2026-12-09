@@ -5,7 +5,7 @@
 
 ## Prerequisites
 
-- Backend running: `docker compose up` from `server/`
+- Backend running: `./start.sh --demo` from `server/`
 - App running: `flutter run --dart-define=USE_MOCKS=false --dart-define=API_BASE_URL=http://<IP>:8000`
 - Or mock mode: `flutter run --dart-define=USE_MOCKS=true`
 
@@ -25,8 +25,8 @@
    - Button: "Find a General Physician near me"
 6. Tap button → Doctor Directory → filter General Physician
 7. Tap Dr. Ananya Sharma → Profile: Call / Email / Chat buttons
-8. Tap **Chat** → Chat window opens → send a message
-9. ✅ PASS if all steps complete without errors
+8. Tap **Chat** → Chat window opens → send a message, attach a photo, and record a short voice note (tap the mic, then tap stop).
+9. ✅ PASS if all steps complete without errors and the doctor side receives the text + attachments.
 
 ---
 
@@ -50,7 +50,7 @@
 2. Doctor Queue → see patient from Flow 1
 3. Tap patient → Patient Detail: symptoms + vitals + AI assessment (labeled "AI-generated, not a diagnosis")
 4. Tap Chat → respond to patient message
-5. ✅ PASS if chat message appears on both sides
+5. ✅ PASS if chat message appears on both sides, including one image or voice note.
 
 ---
 

@@ -23,59 +23,64 @@ def seed_doctors(quiet: bool = False):
     init_db()
     db = SessionLocal()
 
-    candidates = [
-        server_dir / "app" / "data" / "mock_doctors.json",
-        server_dir.parent / "app" / "lib" / "mocks" / "mock_doctors.json",
-        Path("/app/app/data/mock_doctors.json"),
-    ]
-    mock_path = None
-    for p in candidates:
-        if p.exists():
-            mock_path = p
-            break
+    try:
+        candidates = [
+            server_dir / "app" / "data" / "mock_doctors.json",
+            server_dir.parent / "app" / "lib" / "mocks" / "mock_doctors.json",
+            Path("/app/app/data/mock_doctors.json"),
+        ]
+        mock_path = None
+        for p in candidates:
+            if p.exists():
+                mock_path = p
+                break
 
-    if mock_path is None:
+        if mock_path is None:
+            if not quiet:
+                print("Mock doctors file not found in any known locations.")
+            return
+
+        with open(mock_path, "r", encoding="utf-8") as f:
+            doctors_data = json.load(f)
+
+        default_hash = bcrypt.hashpw(b"Doctor@123", bcrypt.gensalt()).decode("utf-8")
+        seeded_count = 0
+
+        for doc in doctors_data:
+            existing = db.query(Doctor).filter(Doctor.id == doc["id"]).first()
+            if not existing:
+                new_doc = Doctor(
+                    id=doc["id"],
+                    name=doc["name"],
+                    specialty=doc["specialty"],
+                    qualification=doc.get("qualification"),
+                    phone=doc["phone"],
+                    email=doc.get("email"),
+                    hospital=doc.get("hospital"),
+                    address=doc.get("address"),
+                    latitude=doc.get("latitude"),
+                    longitude=doc.get("longitude"),
+                    languages=json.dumps(doc.get("languages", [])),
+                    availability=json.dumps(doc.get("availability", {})),
+                    verification_status=doc.get("verification_status", "verified"),
+                    password_hash=default_hash,
+                )
+                db.add(new_doc)
+                seeded_count += 1
+            else:
+                # Update directory fields, but never silently undo an admin's
+                # verification decision on an existing row.
+                existing.name = doc["name"]
+                existing.specialty = doc["specialty"]
+
+        db.commit()
         if not quiet:
-            print("Mock doctors file not found in any known locations.")
-        return
-
-    with open(mock_path, "r", encoding="utf-8") as f:
-        doctors_data = json.load(f)
-
-    default_hash = bcrypt.hashpw(b"Doctor@123", bcrypt.gensalt()).decode("utf-8")
-    seeded_count = 0
-
-    for doc in doctors_data:
-        existing = db.query(Doctor).filter(Doctor.id == doc["id"]).first()
-        if not existing:
-            new_doc = Doctor(
-                id=doc["id"],
-                name=doc["name"],
-                specialty=doc["specialty"],
-                qualification=doc.get("qualification"),
-                phone=doc["phone"],
-                email=doc.get("email"),
-                hospital=doc.get("hospital"),
-                address=doc.get("address"),
-                latitude=doc.get("latitude"),
-                longitude=doc.get("longitude"),
-                languages=json.dumps(doc.get("languages", [])),
-                availability=json.dumps(doc.get("availability", {})),
-                verification_status=doc.get("verification_status", "verified"),
-                password_hash=default_hash,
-            )
-            db.add(new_doc)
-            seeded_count += 1
-        else:
-            # Update fields if needed
-            existing.name = doc["name"]
-            existing.specialty = doc["specialty"]
-            existing.verification_status = doc.get("verification_status", "verified")
-
-    db.commit()
-    db.close()
-    if not quiet:
-        print(f"Successfully seeded/verified {seeded_count} synthetic doctors into database.")
+            print(f"Successfully seeded/verified {seeded_count} synthetic doctors into database.")
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

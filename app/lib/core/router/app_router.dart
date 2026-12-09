@@ -21,6 +21,7 @@ import '../../features/doctor_dashboard/doctor_dashboard_screens.dart'
 import '../../features/history/consultation_history_screen.dart';
 import '../../core/models/assessment_model.dart';
 import '../../core/models/doctor_model.dart';
+import '../../core/services/assessment_service.dart';
 
 // Route path constants
 class Routes {
@@ -159,10 +160,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           if (extra is AssessmentResult) {
             return AssessmentResultScreen(result: extra);
           }
-          // Fallback: should not normally happen in M1
-          return const Scaffold(
-            body: Center(child: Text('Assessment not found')),
-          );
+          final id = state.pathParameters['id'] ?? '';
+          return _AssessmentDeepLinkScreen(assessmentId: id);
         },
       ),
       GoRoute(
@@ -208,6 +207,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return ChatScreen(
             consultationId: id,
             doctorName: extra?['doctorName'] as String?,
+            doctorId: extra?['doctorId'] as String?,
+            readOnly: extra?['readOnly'] == true,
           );
         },
       ),
@@ -261,8 +262,51 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Splash screen — quickly redirects based on auth state
+// Deep-link assessment loader (reload / notification link)
 // ─────────────────────────────────────────────────────────────────────────────
+class _AssessmentDeepLinkScreen extends ConsumerWidget {
+  final String assessmentId;
+  const _AssessmentDeepLinkScreen({required this.assessmentId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return FutureBuilder<AssessmentResult>(
+      future: ref.read(assessmentServiceProvider).getAssessmentById(assessmentId),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasData) {
+          return AssessmentResultScreen(result: snapshot.data!);
+        }
+        return Scaffold(
+          appBar: AppBar(title: const Text('Assessment')),
+          body: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(Icons.error_outline_rounded,
+                    size: 44, color: Colors.orange),
+                const SizedBox(height: 12),
+                const Text('Assessment could not be loaded.'),
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: () => context.go(Routes.patientHome),
+                  icon: const Icon(Icons.home_outlined),
+                  label: const Text('Go Home'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+
 class _SplashScreen extends ConsumerStatefulWidget {
   const _SplashScreen();
 

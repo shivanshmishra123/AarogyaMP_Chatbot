@@ -115,7 +115,7 @@ There's no fixed hour budget — move to the next milestone when the previous on
 - [x] Flutter project scaffold per Reference §4 folder layout; confirm `flutter run` works on a real device/emulator
 - [x] Build the mic permission + basic voice capture flow early — same rationale as APK Sentinel's "risk spike first": if `speech_to_text` integration is going to be painful, find out now, not late
 
-**Milestone 0 exit criteria:** A's server boots and migrations apply · B parses a real LLM JSON response for at least one persona · C's app runs and can request mic permission successfully.
+**Milestone 0 exit criteria:** A's server boots and tables initialize · B parses a real LLM JSON response for at least one persona · C's app runs and can request mic permission successfully.
 
 ---
 
@@ -135,9 +135,9 @@ There's no fixed hour budget — move to the next milestone when the previous on
 
 **Person B verification (alone):**
 ```bash
-python -m server.scripts.test_ai_engine --persona emergency_vitals
+python -m server.scripts.test_ai_engine --persona persona_emergency_vitals
 # PASS = is_emergency=true, ai_status="skipped", correct emergency_triggers, in well under 1s
-python -m server.scripts.test_ai_engine --persona moderate_fever
+python -m server.scripts.test_ai_engine --persona persona_moderate
 # PASS = valid schema JSON, risk_level="MODERATE", recommended_specialty in the fixed list
 ```
 
@@ -226,6 +226,48 @@ Same checkpoint discipline as CP1: fix solo, don't crowd, re-run both flows twic
 
 ---
 
+### ✅ POST-CP3 CORRECTNESS PASS (2026-12-08)
+
+A non-AI correctness pass closed the gap between the documented full loop and what was
+actually wired live. No frozen request/response shape was changed; `assessment_id` now
+doubles as `symptom_report_id` (same UUID), so existing clients can link the two.
+
+- [x] `POST /api/assessments` requires auth and persists `SymptomReport` + `Vitals` + `AIAssessment`
+- [x] `GET /api/assessments/{id}` implemented (owning patient or linked doctor only)
+- [x] `vitals_validator.py` implemented (sanity bounds, not clinical thresholds) and called at Stage 2
+- [x] Doctor queue returns `assessment_id`, `symptom_report_id`, `possible_conditions`, `recommended_specialty`, `recommendation_text`, `ai_status`
+- [x] Doctor patient-detail screen renders the AI card + non-diagnostic disclaimer
+- [x] Flutter persists the assessment id and passes it as `symptom_report_id` when creating a consultation
+- [x] Flutter calls `GET /api/auth/me`; doctor verification is no longer hardcoded; unverified doctors cannot reach the queue
+- [x] "Continue as Guest" is mock-only (no fake live token)
+- [x] Doctor-card Chat creates a real consultation in live mode (shared helper with profile)
+- [x] Client-side vitals validation + optional age/duration fields
+- [x] WebSocket optimistic-message dedupe; UTC timestamp parsing fixed
+- [x] Fake PDF/QR replaced with a working "Copy Summary" action
+- [x] Manual city fallback for doctor distance (GPS denied)
+- [x] Docs drift fixed (live-run commands, health version, provider decision, seeding credentials)
+- [x] Server-side `GET /api/consultations` history for both roles; Flutter history screen uses live data when `USE_MOCKS=false`
+- [x] Chat attachments: authenticated upload/download, images, documents, recorded voice notes (2-minute cap), playback/open
+- [x] ntfy in-app WebSocket subscription with topic per role/user
+- [x] OpenStreetMap doctor map via `flutter_map` (no Google Maps key); `DoctorOut` now returns coordinates
+- [x] Review hardening: server validates WS attachment paths against the consultation; attachment size capped while streaming; downloads forced to `application/octet-stream`; closed consultations open as read-only transcripts; ntfy topics HMAC-derived from `JWT_SECRET` and fetched via `/api/notifications/topic`; chat cache keyed per user and purged on logout; 401 clears in-memory auth; map recentre guarded until ready; document opens via `open_filex` (FileProvider)
+- [x] Adversarial audit pass (backend + Flutter + build):
+  - WebSocket no longer pins a DB pool connection for its lifetime; per-message short sessions, frame/message size caps, per-connection rate limit, rollback + error frame on persistence failure
+  - `ENVIRONMENT=production` rejects placeholder `JWT_SECRET`/`ADMIN_OPS_TOKEN`; optional `NOTIFY_HMAC_KEY`; refresh-token endpoint and access/refresh type separation
+  - Doctor phone uniqueness + registration `IntegrityError` handling; assessment endpoints use `require_patient`/verify doctor; `pool_pre_ping`; radius without coordinates returns 422
+  - Docker no longer auto-seeds verified shared-password doctors; `seed-doctors` is a `demo` profile service, Postgres is bound to localhost, secrets come from env, `.dockerignore` exists, API no longer hard-depends on Ollama health
+  - Flutter no longer fabricates default vitals, voice transcripts, emergency signs, facilities, ABDM/FHIR claims, patient vitals, or profile phone/verification; deep links declared; mock doctor role reachable; chat reconnect/backoff/dedupe/errors fixed; mock radius filtering implemented
+  - CI runs Flutter analyze/tests; iOS/macOS permissions/entitlements fixed; docs refreshed (manual setup, persona IDs, seeded doctors, ntfy, timeouts, migrations status)
+- [x] Clinician-approved English + Hindi + Hinglish emergency keyword lists activated (2026-12-10) with regression tests; **vital-sign thresholds and combination rules still need clinical sign-off**
+
+Still open / feature-sized (not part of this pass): Alembic scaffold + initial
+migration (tables still created by `init_db`), sync SQLAlchemy calls inside some
+async handlers, history N+1 queries, true background push when the app is fully
+closed, institutional OSM tile hosting for production volume, clinician sign-off
+on `emergency_rules.yaml`, DPDP/telemedicine legal review.
+
+---
+
 ### MILESTONE 4 — Beta Readiness
 
 - [ ] **C:** internal test track build (TestFlight / Play internal testing), crash reporting wired
@@ -256,7 +298,7 @@ Golden rule: **continuous solo testing on your own track, scheduled group testin
 |---|---|---|
 | Chosen LLM provider unreliable/down | Any milestone | Swap `LLM_BASE_URL`/`LLM_MODEL` (config-only change per Reference §15); worst case ship with `ai_status="unavailable"` handling proven and demo the rule-based floor alone |
 | On-device STT poor for regional languages | M0/M1 | Fall back to server-side Whisper (Reference §15) — flagged as a data-handling decision, not just a technical swap |
-| Google Maps cost/ToS a blocker | Any milestone | Swap to an OSM-based stack; doctor search API shape (Reference §11) doesn't change |
+| Google Maps cost/ToS a blocker | Any milestone | **Resolved:** switched to OSM via `flutter_map` (no key). If public tile volume becomes a problem, host tiles or use an OSM-compatible provider; the doctor search API shape (Reference §11) doesn't change. |
 | Real doctor onboarding lags behind engineering | M2+ | Keep demoing/testing against the synthetic doctor directory (Reference §16); never block engineering progress on real onboarding completing |
 | Push notification provider | M3/M4 | ntfy.sh self-hosted (Docker sidecar). **Do not implement Firebase FCM** — the project is a handoff to an institutional operator who cannot be expected to own a Firebase project. FCM_SERVER_KEY env var is preserved as a migration hook if FCM is ever required. |
 | Clinical sign-off on emergency rules delayed | M3/M4 | Do not ship emergency-rule changes without it — this is the one item allowed to block a release |

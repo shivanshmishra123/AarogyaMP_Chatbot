@@ -3,6 +3,7 @@
 // Doctor registration requires specialty (server validates this).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
@@ -18,12 +19,12 @@ const _kSpecialties = [
   'ENT Specialist',
   'Orthopedic Specialist',
   'Neurologist',
-  'Gastroenterologist',
-  'Gynecologist',
-  'Ophthalmologist',
-  'Urologist',
-  'Psychiatrist',
   'Mental Health Professional',
+  'Gastroenterologist',
+  'Urologist',
+  'Endocrinologist',
+  'Ophthalmologist',
+  'Gynecologist / Obstetrician',
 ];
 
 class RegisterScreen extends ConsumerStatefulWidget {
@@ -77,7 +78,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       }
     } on Exception catch (e) {
       if (!mounted) return;
-      final msg = _friendlyError(e.toString());
+      final msg = _friendlyError(_detailFrom(e));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(msg),
@@ -87,6 +88,22 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  String _detailFrom(Object error) {
+    if (error is DioException) {
+      final data = error.response?.data;
+      if (data is Map) {
+        final detail = data['detail'];
+        if (detail is String && detail.isNotEmpty) return detail;
+        final nested = data['error'];
+        if (nested is Map && nested['message'] is String) {
+          return nested['message'] as String;
+        }
+      }
+      return error.response?.statusCode?.toString() ?? error.toString();
+    }
+    return error.toString();
   }
 
   String _friendlyError(String raw) {

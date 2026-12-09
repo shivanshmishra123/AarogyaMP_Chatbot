@@ -1,63 +1,96 @@
 # AarogyaMP — Self-Hosted Local AI Setup Guide
 
-> **Status: Implemented.** The `server/docker-compose.yml` now includes Ollama (local LLM),
+> **Status: Implemented.** The `server/docker-compose.yml` includes Ollama (local LLM),
 > PostgreSQL, and ntfy (push notifications). No external API keys required.
+
+---
+
+## 8 GB MacBook Air (recommended: native Ollama, not Docker)
+
+Docker Desktop on macOS does not use the Apple GPU, so an 8 GB machine will be
+slow or run out of memory. Run Ollama natively (Metal) and the API on the host:
+
+```bash
+brew install ollama
+ollama serve            # keep this terminal open
+# in another terminal:
+ollama pull llama3.2:3b # ~2.0 GB; verified on an 8 GB M1 Air
+
+cd server
+DATABASE_URL=sqlite:///./demo.db \
+LLM_BASE_URL=http://localhost:11434/v1 \
+LLM_MODEL=llama3.2:3b \
+LLM_API_KEY=ollama \
+LLM_TIMEOUT_SECONDS=75 \
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+On an 8 GB Air, `llama3.2:3b` returned valid JSON and MODERATE risk in ~6–12 s.
+`llama3.2:1b` works too (~3–10 s) but its clinical quality is poor. Use
+`llama3.1:8b` only on a 16 GB+ machine.
 
 ---
 
 ## Quick Start (for anyone who clones the repo)
 
 ```bash
-# 1. Clone and enter server directory
 cd server
-
-# 2. Copy the env template
-cp .env.example .env
-
-# 3. Edit .env — change JWT_SECRET and ADMIN_OPS_TOKEN to random strings
-#    The LLM, DB, and ntfy settings are auto-configured by docker-compose
-
-# 4. Start everything (first run downloads the model ~4.7 GB — takes ~2-5 min)
-docker compose up -d
-
-# 5. Watch the model download progress
-docker compose logs -f ollama-pull
-
-# 6. Once ready, check the server
-curl http://localhost:8000/health
-# → {"status":"ok","version":"0.2.0"}
-
-# 7. Check the ntfy dashboard
-open http://localhost:8080
+./start.sh --demo
 ```
 
-That's it. No Groq account. No Firebase. No external API keys needed.
+That one command:
+
+- creates `server/.env` if missing and generates strong secrets
+- auto-detects an NVIDIA GPU
+- starts Postgres + Ollama + ntfy + the API
+- seeds synthetic demo doctors (only with `--demo`)
+- waits for `/health`
+
+Check:
+
+```bash
+curl http://localhost:8000/health
+# → {"status":"ok","version":"0.3.0"}
+```
+
+No Groq account. No Firebase. No external API keys needed.
+
+> `--demo` seeds synthetic doctors; do not use it in production. For production
+> use the real doctor import/verification process.
+
+> Docker Compose explicitly overrides `DATABASE_URL`, `LLM_BASE_URL` and
+> `NTFY_BASE_URL` to the compose services, so native `localhost`/SQLite values in
+> `.env` do not break Docker. `OLLAMA_MODEL` controls the model for both paths.
+> To use the 8B model in Docker: `./start.sh --model llama3.1:8b`.
 
 ---
 
 ## Model Selection & Single-Command Override
 
-The default is **`llama3.1:8b`** (~4.7 GB download, ~2-5 second response time, runs smoothly on any 16GB laptop or server).
+The default is **`gemma3:4b`** (~3.3 GB, best small English/Hindi/Hinglish quality tested). On an 8 GB machine you can also use `llama3.2:3b`.
 
 ### How to change the model via a single command:
 
-You can override the model on the fly without editing any files:
+You can override the model without editing any files:
 
 ```bash
-# Run with 70B clinical model (on a 64GB machine):
-OLLAMA_MODEL=llama3.1:70b-instruct-q4_K_M docker compose up -d
+# Best small English/Hindi/Hinglish balance:
+./start.sh --model gemma3:4b
 
-# Or run with lightweight 3B model (for ultra-fast local testing):
-OLLAMA_MODEL=llama3.2:3b-instruct docker compose up -d
+# 70B clinical model (on a 64GB+ GPU server):
+./start.sh --model llama3.1:70b-instruct-q4_K_M
 
-# Or run with Qwen 72B for deep Hindi/multilingual capability:
-OLLAMA_MODEL=qwen2.5:72b-instruct-q8_0 docker compose up -d
+# Lightweight 3B model:
+./start.sh --model llama3.2:3b
+
+# Qwen 72B for deep Hindi/multilingual capability:
+./start.sh --model qwen2.5:72b-instruct-q8_0
 ```
 
 ### Or change it permanently in `server/.env`:
 
 ```env
-OLLAMA_MODEL=llama3.1:8b
+OLLAMA_MODEL=gemma3:4b
 ```
 
 ---
@@ -66,12 +99,59 @@ OLLAMA_MODEL=llama3.1:8b
 
 | RAM Available | Model Tag | Download Size | Response Time | Best For |
 |---|---|---|---|---|
-| **16 GB – 32 GB** | `llama3.1:8b` | ~4.7 GB | **2–5s** | **Default. Fast, balanced triage.** |
-| **8 GB – 16 GB** | `llama3.2:3b-instruct` | ~2.0 GB | **1–3s** | Quick testing & low-RAM laptops |
+| **8 GB – 16 GB** | `llama3.2:3b` | ~2.0 GB | **6–12s** | Fast English; basic Hindi |
+| **8 GB – 16 GB (Hindi)** | `gemma3:4b` | ~3.3 GB | **17–28s on 8GB CPU; faster on GPU** | Best small multilingual quality tested |
+| **16 GB – 32 GB** | `llama3.1:8b` | ~4.7 GB | **5–15s GPU / 20–60s CPU** | Better clinical quality on 16GB+ |
 | **64 GB** | `llama3.1:70b-instruct-q4_K_M` | ~40 GB | ~6–15s (GPU) / ~30s (CPU) | High clinical precision |
 | **128 GB** | `qwen2.5:72b-instruct-q8_0` | ~80 GB | ~8–20s | Best multilingual (Hindi, Marathi) |
-docker compose logs -f ollama-pull  # watch progress
+
+Watch the first model pull with:
+
+```bash
+docker compose logs -f ollama-pull
 ```
+
+### Qwen2.5 (better Hindi/multilingual)
+
+Same Docker stack, only the model changes:
+
+```bash
+./start.sh --model qwen2.5:7b
+# or 14b / 32b / 72b on larger servers
+```
+
+Qwen2.5 sizes: 7B ~4.7 GB, 14B ~9 GB, 32B ~20 GB, 72B ~47 GB. **Disk is not the
+constraint** — RAM/VRAM is. A 128 GB disk easily stores any of them, but 32B needs
+about 24 GB of VRAM (or 32–48 GB RAM for CPU inference) and 72B needs 48 GB+ VRAM
+(or 64–128 GB RAM). A “basic” 8 GB GPU can run 7B/8B, not 32B/72B.
+
+For an NVIDIA server, Docker Ollama must be given GPU access (install the NVIDIA
+Container Toolkit and add `gpus: all` / a `deploy.resources` GPU reservation to the
+`ollama` service); otherwise it runs on CPU.
+
+### Throughput ballpark (single request = ~600 prompt + ~500–800 output tokens)
+
+| Model | Hardware | One request | 10–12 req/min? |
+|---|---|---|---|
+| 3B | 8 GB M1 (native) | ~6–12 s | possible with queue, but not 12/min |
+| 7B/8B | 8–12 GB GPU | ~8–20 s | possible with 2–4 parallel slots |
+| 14B | 16–24 GB GPU | ~15–35 s | borderline; needs 3–4 parallel |
+| 32B | 24 GB GPU | ~30–70 s | 10–12/min only with several slots / a strong GPU |
+| 72B | 48 GB+ GPU | ~1–4 min | no for 10–12/min; fine for 1–2/min |
+
+Your stated baseline of 10–12 requests/minute is an average of one every 5–6 seconds.
+A single 7B/8B GPU worker can handle that only with parallel slots; 32B/72B will
+queue, so users may wait tens of seconds to minutes. If the real baseline is 1–2/min,
+32B is comfortable and 72B is still slow on CPU. Keep the app’s 90 s timeout and the
+server’s `ai_status="unavailable"` fallback in mind for overload.
+
+**Sub-5 seconds:** 600 prompt + 500–800 output tokens requires roughly 100+ tokens/s.
+That needs a GPU and a small model (1B–4B) with a shorter output (2–3 conditions).
+A 120 GB CPU-only server will not do 4B–8B in under 5 s; expect tens of seconds.
+`gemma3:4b` is the best small English/Hindi/Hinglish quality tested, but it is ~17–28 s
+on an 8 GB M1 CPU. On a modest GPU it should be much faster; measure on the actual server.
+Set `LLM_MAX_TOKENS=400` if you need shorter/faster answers (at the cost of fewer
+conditions); the default is 800 for a wider differential.
 
 ---
 
@@ -98,7 +178,7 @@ inference time from ~30s to ~3-5s and dramatically increases throughput.
       │
       │ HTTP/WebSocket
       ▼
-[AarogyaMP API :8000]   ← auto-seeded with synthetic doctors on first start
+[AarogyaMP API :8000]   ← demo doctors seeded only with `--profile demo`
       │          │
       │          │ SQL
       │          ▼
@@ -115,61 +195,20 @@ inference time from ~30s to ~3-5s and dramatically increases throughput.
 
 ---
 
-## What PERSON A needs to do: Wire ntfy
+## ntfy push notifications (implemented)
 
-The `notifications.py` file currently uses Firebase FCM (which is a no-op stub when
-`FCM_SERVER_KEY` is empty). To fully activate push notifications with ntfy:
+`server/app/services/notifications.py` posts to the self-hosted ntfy sidecar, and
+the Flutter app subscribes over ntfy's WebSocket API. Topics are **HMAC-derived**
+from `JWT_SECRET` (or `NOTIFY_HMAC_KEY` if set) and fetched from
+`GET /api/notifications/topic` — never construct them from a bare user id.
 
-### Changes needed in `server/app/services/notifications.py` (Person A owns this):
+- Doctor messages/queue → `topic_for("doctor", doctor_id)`
+- Patient replies → `topic_for("patient", patient_id)`
+- App build flag: `--dart-define=NTFY_BASE_URL=http://<host>:8080`
+- On a USB Android device: `adb reverse tcp:8080 tcp:8080`
 
-```python
-# Replace FCM calls with ntfy HTTP calls:
-# ntfy topic convention:
-#   Doctor notifications → topic: "aarogyamp-doctor-{doctor_id}"
-#   Patient notifications → topic: "aarogyamp-patient-{patient_id}"
-
-import httpx
-import os
-
-NTFY_BASE_URL = os.getenv("NTFY_BASE_URL", "http://localhost:8080")
-
-async def _send_ntfy(topic: str, title: str, body: str, priority: str = "default") -> None:
-    """Fire-and-forget ntfy notification. Never raises."""
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            await client.post(
-                f"{NTFY_BASE_URL}/{topic}",
-                headers={
-                    "Title": title,
-                    "Priority": priority,
-                    "Tags": "hospital",
-                },
-                content=body.encode("utf-8"),
-            )
-    except Exception as exc:
-        logger.warning(f"[ntfy] Failed to send notification: {exc!r}")
-
-
-# Then replace _send_fcm calls:
-# send_new_message_notification → _send_ntfy(f"aarogyamp-doctor-{doctor_id}", ...)
-# send_queue_notification       → _send_ntfy(f"aarogyamp-doctor-{doctor_id}", ...)
-# send_doctor_responded_notification → _send_ntfy(f"aarogyamp-patient-{patient_id}", ...)
-```
-
-### Flutter app changes needed to subscribe to ntfy (Person C owns app/):
-- Add `ntfy_flutter` or use `http` + SSE to subscribe to `http://<server-ip>:8080/aarogyamp-patient-{userId}/sse`
-- This replaces the FCM token registration flow entirely
-
----
-
-## Config changes needed in `server/app/config.py` (Person A owns this):
-
-```python
-# Add to Settings class:
-NTFY_BASE_URL: str = "http://localhost:8080"
-```
-
----
+No FCM project or token is used. In-app notifications work while the app is running;
+true background delivery is future work.
 
 ## What's Already Done (no code changes needed)
 

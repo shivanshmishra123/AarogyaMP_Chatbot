@@ -3,6 +3,8 @@
 > **AI-Assisted Symptom Triage, Verified Doctor Discovery, and Consultation Platform**  
 > *"AI narrows down what it could be and how urgent it is — a verified doctor decides what it actually is."*
 
+> **New here? Read [`START_HERE.md`](START_HERE.md) first — one-command setup, app build flags, model/GPU notes and production checklist.**
+
 ---
 
 ## Table of Contents
@@ -29,7 +31,7 @@ AarogyaMP is a full-loop medical triage and consultation ecosystem featuring:
 1. **Patient App (Flutter)**: Input symptoms via natural voice or text, enter vital signs with inline validation, receive a calibrated AI assessment (possible causes + risk tier), and directly connect with nearby verified doctors via live chat, call, or email.
 2. **Deterministic Emergency Gatekeeper**: A rules engine that intercepts life-threatening red flags (chest pain, stroke symptoms, respiratory distress) instantly (<1ms), bypassing LLM inference entirely and directing the patient to emergency guidance.
 3. **Doctor Portal (Flutter)**: Verified doctors receive patient intake summaries, vital records, and AI triage assessments directly in their queue to conduct live WebSocket-based consultations.
-4. **Self-Hosted AI & Infra**: Designed to run 100% locally with zero external API dependencies (no OpenAI/Groq or Firebase accounts required).
+4. **Self-Hosted AI & Infra**: Designed to run with zero external accounts (no OpenAI/Groq or Firebase keys). Outbound traffic in the default build is limited to public OpenStreetMap tiles and Google Fonts' first-run download; production operators should vendor fonts and host tiles or use an OSM-compatible provider.
 
 ---
 
@@ -39,8 +41,9 @@ AarogyaMP is a full-loop medical triage and consultation ecosystem featuring:
 |---|---|---|
 | **Frontend** | Flutter (Dart 3.x) | State management via Riverpod, navigation via `go_router`, real-time WebSockets |
 | **Backend API** | FastAPI (Python 3.11+) | Asynchronous REST endpoints, JWT auth, WebSocket chat rooms |
-| **Local AI Engine** | Ollama | OpenAI-compatible inference server running `llama3.1:8b` (customizable up to 70B) |
+| **Local AI Engine** | Ollama | OpenAI-compatible inference server running `gemma3:4b` by default (up to 70B on larger hosts) |
 | **Database** | PostgreSQL 16 / SQLite | Relational persistence with SQLAlchemy & psycopg |
+| **Maps** | flutter_map + OpenStreetMap | No API key; operator can host tiles for production |
 | **Notifications** | ntfy | Self-hosted, lightweight push notification server (no Firebase needed) |
 
 ---
@@ -49,46 +52,83 @@ AarogyaMP is a full-loop medical triage and consultation ecosystem featuring:
 
 Make sure the following are installed on your system:
 - [Docker](https://docs.docker.com/get-docker/) & Docker Compose (v2.0+)
-- [Flutter SDK](https://docs.flutter.dev/get-started/install) (v3.19+)
+- [Flutter SDK](https://docs.flutter.dev/get-started/install) (v3.44+; the committed lockfile requires Dart >=3.12)
 - [Python](https://www.python.org/) 3.11+ (only needed if running backend outside Docker)
 
 ---
 
 ## 1. Backend & AI Stack (Docker - Recommended)
 
-The easiest way to run the entire backend (API server, PostgreSQL database, Ollama local AI engine, and ntfy push notification server) is using Docker Compose.
+The backend runs as one stack: API, PostgreSQL, Ollama (local AI), and ntfy.
+Everything is wrapped in one launcher:
 
 ```bash
-# 1. Navigate to the server directory
 cd server
-
-# 2. Copy the environment template
-cp .env.example .env
-
-# 3. Start the entire self-hosted stack
-docker compose up -d
+./start.sh --model gemma3:4b
 ```
 
-On the first run, the `ollama-pull` container will automatically download the default **`llama3.1:8b`** model (~4.7 GB). You can watch the download progress:
+The launcher creates `server/.env` if missing, generates strong placeholder
+secrets, auto-detects an NVIDIA GPU, starts the stack, waits for `/health`, and
+prints the URLs. For the teacher demo, one command also seeds synthetic doctors:
 
 ```bash
+cd server
+./start.sh --demo
+```
+
+Stop everything with:
+
+```bash
+cd server
+./stop.sh
+```
+
+> **Production:** after the first run, set `ENVIRONMENT=production` in
+> `server/.env`; the generated secrets are already strong. The backend refuses
+> placeholders in production.
+
+On the first run, Ollama downloads the selected model. The default is
+**`gemma3:4b`** (best small English/Hindi/Hinglish quality tested). You can choose
+another model without code changes:
+
+```bash
+./start.sh --model qwen2.5:7b
+./start.sh --model llama3.1:8b
+./start.sh --model llama3.2:3b
+```
+
+> **8 GB MacBook Air:** Docker Desktop does not use the Apple GPU and is too heavy.
+> Run Ollama natively instead — see `docs/LOCAL_AI_SETUP.md` §"8 GB MacBook Air".
+
+> **NVIDIA server:** `./start.sh` uses `docker-compose.gpu.yml` automatically when
+> the NVIDIA runtime is available. See `docs/GPU_SERVER_SETUP.md` for driver/toolkit
+> checks and sub-5-second expectations.
+
+Watch the first model pull with:
+
+```bash
+cd server
 docker compose logs -f ollama-pull
 ```
 
-Once ready, all doctors are automatically seeded and the server is live!
+Synthetic demo doctors are **not** seeded in production. Use `./start.sh --demo`
+for demos, or the admin/import process for real doctors.
 
 ### Single-Command Model Override
-You can switch the underlying AI model on the fly using a single command:
+Switch models without editing code:
 
 ```bash
-# High-precision clinical model (recommended for 64GB RAM or GPU servers):
-OLLAMA_MODEL=llama3.1:70b-instruct-q4_K_M docker compose up -d
+# Best small English/Hindi/Hinglish model tested:
+./start.sh --model gemma3:4b
 
-# Ultra-lightweight model (ideal for quick dev loops on 8GB/16GB laptops):
-OLLAMA_MODEL=llama3.2:3b-instruct docker compose up -d
+# Better quality on a 16GB+ GPU:
+./start.sh --model qwen2.5:7b
 
-# Deep multilingual model (optimized for Hindi and regional languages):
-OLLAMA_MODEL=qwen2.5:72b-instruct-q8_0 docker compose up -d
+# English-focused:
+./start.sh --model llama3.1:8b
+
+# Tightest RAM / fastest smoke test:
+./start.sh --model llama3.2:1b
 ```
 
 ### Service Ports & Dashboards
@@ -116,10 +156,11 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 # Install dependencies
 pip install -r requirements.txt
 
-# Configure environment (uses local SQLite demo.db by default)
+# Configure environment. For a host Postgres, `.env.example` points at
+# localhost:5432; for SQLite set DATABASE_URL=sqlite:///./demo.db
 cp .env.example .env
 
-# Seed verified doctor records
+# Optional demo-only synthetic doctors (never for production)
 python scripts/seed_doctors.py
 
 # Launch API server
@@ -138,9 +179,19 @@ cd app
 # Fetch Flutter dependencies
 flutter pub get
 
-# Run on your connected device, simulator, or browser
-flutter run
+# Run against the live API (USE_MOCKS defaults to true, so opt in explicitly)
+flutter run --dart-define=USE_MOCKS=false \
+  --dart-define=API_BASE_URL=http://localhost:8000 \
+  --dart-define=WS_BASE_URL=ws://localhost:8000 \
+  --dart-define=NTFY_BASE_URL=http://localhost:8080
 ```
+> `NTFY_BASE_URL` is where the in-app notification subscription connects. On a
+> physical Android device over USB, run `adb reverse tcp:8080 tcp:8080`; on Wi-Fi,
+> use the host's LAN IP. Topics are fetched from the backend and HMAC-derived from
+> `NOTIFY_HMAC_KEY` (or `JWT_SECRET` in dev), so do not configure topic names client-side.
+
+> `flutter run` with no flags starts in **mock mode**. That is intentional for
+> offline UI work, but it does not exercise the real backend.
 
 ### Running in Standalone Mock Mode
 If the backend is not running, you can run the entire mobile app in mock mode with zero server dependencies:
@@ -152,11 +203,12 @@ flutter run --dart-define=USE_MOCKS=true
 
 ### Connecting from a Physical Phone (on Local Wi-Fi)
 1. Find your host machine's local IP address (`ipconfig` on Windows or `ifconfig` / `ip a` on Mac/Linux, e.g. `192.168.1.15`).
-2. Update the `baseUrl` in [`app/lib/core/api/api_client.dart`](app/lib/core/api/api_client.dart) to:
-   ```dart
-   static const String baseUrl = 'http://192.168.1.15:8000';
+2. Pass it at build time (do not edit a `baseUrl` constant — the app reads `--dart-define`):
+   ```bash
+   flutter run --dart-define=USE_MOCKS=false \
+     --dart-define=API_BASE_URL=http://192.168.1.15:8000 \
+     --dart-define=WS_BASE_URL=ws://192.168.1.15:8000
    ```
-3. Run `flutter run` with your phone connected via USB or wireless debugging.
 
 ---
 
@@ -166,35 +218,35 @@ flutter run --dart-define=USE_MOCKS=true
 Run the backend automated test suite:
 
 ```bash
-# Run isolated unit & integration tests
-PYTHONPATH=server ./.venv/bin/pytest server/tests/ -v
+# From the repo root, using the venv created inside server/
+PYTHONPATH=server ./server/.venv/bin/pytest server/tests/ -v
 ```
 
 ### Testing Emergency Rule Engine
 Verify that the emergency detection system flags critical conditions:
 
 ```bash
-PYTHONPATH=server ./.venv/bin/pytest server/tests/test_emergency_rule_engine.py -v
+PYTHONPATH=server ./server/.venv/bin/pytest server/tests/test_emergency_rule_engine.py -v
 ```
 
 ### Persona Clinical Audit
 To audit AI triage output against the synthetic patient personas:
 
 ```bash
-PYTHONPATH=server python -m server.scripts.test_ai_engine --persona moderate_fever
+PYTHONPATH=server python -m server.scripts.test_ai_engine --persona persona_moderate
 ```
 
 ---
 
 ## Demo Credentials
 
-The database seeds multiple verified doctors across various specialties. You can log in using these pre-seeded accounts:
+The database seeds multiple verified doctors across various specialties **only after the demo seeding command above**. These are synthetic development accounts — never use them in production.
 
 | Role | Phone | Password | Specialty |
 |---|---|---|---|
-| **Doctor** | `9876543210` | `doctor123` | General Physician |
-| **Doctor** | `9876543211` | `doctor123` | Cardiologist |
-| **Doctor** | `9876543212` | `doctor123` | Pediatrician |
+| **Doctor** | `9876543210` | `Doctor@123` | General Physician |
+| **Doctor** | `9876543211` | `Doctor@123` | Cardiologist |
+| **Doctor** | `9876543212` | `Doctor@123` | Pediatrician |
 | **Patient** | Register any 10-digit number | Any password | — |
 
 *Admin Operations Token (for verifying doctors via API): `CHANGE_ME_BEFORE_PRODUCTION` (or as configured in `.env`).*

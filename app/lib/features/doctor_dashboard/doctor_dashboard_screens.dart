@@ -16,6 +16,7 @@ import '../../core/api/api_client.dart';
 import '../../core/api/endpoints.dart';
 import '../../core/models/consultation_model.dart';
 import '../../core/providers/auth_provider.dart';
+import '../../core/services/consultation_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/router/app_router.dart';
 import '../../widgets/shared_widgets.dart';
@@ -111,6 +112,7 @@ class _PatientQueueScreenState extends ConsumerState<PatientQueueScreen> {
   }
 
   Future<void> _loadQueue() async {
+    if (!mounted) return;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -121,13 +123,16 @@ class _PatientQueueScreenState extends ConsumerState<PatientQueueScreen> {
       final list = (response.data as List)
           .map((e) => PatientQueueItem.fromJson(e as Map<String, dynamic>))
           .toList();
+      if (!mounted) return;
       setState(() => _liveQueue = list);
     } on DioException catch (e) {
+      if (!mounted) return;
       setState(() => _error = _friendlyError(e));
     } catch (e) {
+      if (!mounted) return;
       setState(() => _error = 'Could not load queue.');
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -149,6 +154,11 @@ class _PatientQueueScreenState extends ConsumerState<PatientQueueScreen> {
       appBar: AppBar(
         title: const Text('Patient Queue'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.history_rounded),
+            tooltip: 'Consultation history',
+            onPressed: () => context.push(Routes.history),
+          ),
           if (!_useMocks)
             IconButton(
               icon: const Icon(Icons.refresh_rounded),
@@ -322,7 +332,7 @@ class _PatientQueueScreenState extends ConsumerState<PatientQueueScreen> {
                         onReply: () => context.push(
                           Routes.chat.replaceAll(':consultationId', item.consultationId),
                           extra: {
-                            'doctorName': ref.read(authProvider).name ?? 'Doctor',
+                            'doctorName': item.patientName,
                             'doctorId': 'live',
                           },
                         ),
@@ -558,6 +568,49 @@ class PatientDetailScreen extends ConsumerWidget {
 
   static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
 
+  Future<void> _markResolved(
+    BuildContext context,
+    WidgetRef ref,
+    String consultationId,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Mark consultation resolved?'),
+        content: const Text(
+          'This closes the chat thread for both you and the patient.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Mark Resolved'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      await ref
+          .read(consultationServiceProvider)
+          .closeConsultation(consultationId);
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Consultation marked resolved.')),
+      );
+      context.pop();
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not close the consultation.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (_useMocks) return _buildMockDetail(context, ref);
@@ -598,11 +651,16 @@ class PatientDetailScreen extends ConsumerWidget {
       timeLabel: item.timeAgoText,
       symptoms: item.symptomSummary,
       vitals: item.vitals?.summaryText, // Populated from PatientQueueItem vitals
-      possibleConditions: null,
-      recommendation: null,
+      possibleConditions: item.possibleConditions
+          ?.map((c) => '${c.name} (${c.likelihood})')
+          .toList(),
+      recommendation: item.recommendationText,
+      recommendedSpecialty: item.recommendedSpecialty,
+      aiStatus: item.aiStatus,
+      onClose: () => _markResolved(context, ref, item.consultationId),
       onChat: () => context.push(
         Routes.chat.replaceAll(':consultationId', item.consultationId),
-        extra: {'doctorName': ref.read(authProvider).name ?? 'Doctor', 'doctorId': 'live'},
+        extra: {'doctorName': item.patientName, 'doctorId': 'live'},
       ),
     );
   }
@@ -616,6 +674,9 @@ class _DetailScaffold extends StatelessWidget {
   final String? vitals;
   final List<String>? possibleConditions;
   final String? recommendation;
+  final String? recommendedSpecialty;
+  final String? aiStatus;
+  final VoidCallback? onClose;
   final VoidCallback onChat;
 
   const _DetailScaffold({
@@ -626,6 +687,9 @@ class _DetailScaffold extends StatelessWidget {
     required this.vitals,
     required this.possibleConditions,
     required this.recommendation,
+    this.recommendedSpecialty,
+    this.aiStatus,
+    this.onClose,
     required this.onChat,
   });
 
@@ -695,7 +759,8 @@ class _DetailScaffold extends StatelessWidget {
                 ),
               ],
 
-              if (possibleConditions != null && possibleConditions!.isNotEmpty) ...[
+              if ((possibleConditions != null && possibleConditions!.isNotEmpty) ||
+                  aiStatus == 'unavailable') ...[
                 const SizedBox(height: 12),
                 SectionCard(
                   accentColor: AppColors.tertiary,
@@ -725,20 +790,42 @@ class _DetailScaffold extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      Text('Possible conditions:',
-                          style: Theme.of(context).textTheme.labelMedium),
-                      const SizedBox(height: 6),
-                      ...possibleConditions!.map(
-                        (c) => Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Row(
-                            children: [
-                              const Text('• ', style: TextStyle(fontSize: 14)),
-                              Expanded(child: Text(c, style: Theme.of(context).textTheme.bodySmall)),
-                            ],
+                      if (aiStatus == 'unavailable') ...[
+                        Text(
+                          'AI narrative is temporarily unavailable. Treat this as a rule-based urgency read and consult a doctor.',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: AppColors.riskModerateText,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      if (possibleConditions != null && possibleConditions!.isNotEmpty) ...[
+                        Text('Possible conditions:',
+                            style: Theme.of(context).textTheme.labelMedium),
+                        const SizedBox(height: 6),
+                        ...possibleConditions!.map(
+                          (c) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              children: [
+                                const Text('• ', style: TextStyle(fontSize: 14)),
+                                Expanded(child: Text(c, style: Theme.of(context).textTheme.bodySmall)),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
+                      ],
+                      if (recommendedSpecialty != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Suggested specialty: $recommendedSpecialty',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                color: AppColors.primary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ],
                       if (recommendation != null) ...[
                         const SizedBox(height: 10),
                         Text(
@@ -749,6 +836,8 @@ class _DetailScaffold extends StatelessWidget {
                               ),
                         ),
                       ],
+                      const SizedBox(height: 10),
+                      const DisclaimerBanner(),
                     ],
                   ),
                 ),
@@ -759,6 +848,14 @@ class _DetailScaffold extends StatelessWidget {
                 icon: const Icon(Icons.chat_bubble_outline_rounded),
                 label: const Text('Respond via Chat'),
               ),
+              if (onClose != null) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: onClose,
+                  icon: const Icon(Icons.task_alt_rounded),
+                  label: const Text('Mark Consultation Resolved'),
+                ),
+              ],
               const SizedBox(height: 24),
             ],
           ),
@@ -771,11 +868,24 @@ class _DetailScaffold extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 // Pending Verification Screen
 // ─────────────────────────────────────────────────────────────────────────────
-class PendingVerificationScreen extends StatelessWidget {
+class PendingVerificationScreen extends ConsumerWidget {
   const PendingVerificationScreen({super.key});
 
+  Future<void> _checkStatus(BuildContext context, WidgetRef ref) async {
+    await ref.read(authProvider.notifier).refreshProfile();
+    if (!context.mounted) return;
+    if (ref.read(authProvider).isDoctorVerified) {
+      context.go(Routes.doctorQueue);
+      return;
+    }
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Still pending verification.')),
+    );
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final rejected = ref.watch(authProvider).verificationStatus == 'rejected';
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
@@ -801,7 +911,9 @@ class PendingVerificationScreen extends StatelessWidget {
                   textAlign: TextAlign.center),
               const SizedBox(height: 12),
               Text(
-                'Your doctor account is under review. Our team will verify your credentials and notify you within 1–2 business days.',
+                rejected
+                    ? 'Your doctor verification was not approved. Please contact the health department administrator.'
+                    : 'Your doctor account is under review. Our team will verify your credentials and notify you within 1–2 business days.',
                 style: Theme.of(context)
                     .textTheme
                     .bodyMedium
@@ -809,8 +921,18 @@ class PendingVerificationScreen extends StatelessWidget {
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 32),
+              if (!rejected)
+                ElevatedButton.icon(
+                  onPressed: () => _checkStatus(context, ref),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Check verification status'),
+                ),
+              if (!rejected) const SizedBox(height: 10),
               OutlinedButton(
-                onPressed: () => context.go(Routes.login),
+                onPressed: () async {
+                  await ref.read(authProvider.notifier).logout();
+                  if (context.mounted) context.go(Routes.login);
+                },
                 child: const Text('Back to Login'),
               ),
             ],

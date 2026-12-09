@@ -272,6 +272,13 @@ def test_consultations_and_doctor_queue(client):
         json={"name": "Dr. Queue", "phone": "+91-2222222222", "password": "Pass@123", "role": "doctor", "specialty": "ENT Specialist"},
     )
     doctor_token = doctor_res.json()["access_token"]
+    # The doctor queue is gated to verified doctors. Verify this synthetic
+    # doctor before exercising the queue (registration starts as "pending").
+    db = TestingSessionLocal()
+    registered_doctor = db.query(Doctor).filter(Doctor.phone == "+91-2222222222").first()
+    registered_doctor.verification_status = "verified"
+    db.commit()
+    db.close()
     # Get doctor ID
     doctor_id = client.get("/api/doctors", headers={"Authorization": f"Bearer {patient_token}"}).json()["doctors"][0]["id"]
 
@@ -353,6 +360,8 @@ def test_websocket_chat_and_persistence(client):
     db = TestingSessionLocal()
     doc = db.query(Doctor).filter(Doctor.phone == "+91-4444444444").first()
     pat = db.query(Patient).filter(Patient.phone == "+91-3333333333").first()
+    # Verification is required before a doctor can read consultation messages.
+    doc.verification_status = "verified"
     # Create consultation
     consult = Consultation(patient_id=pat.id, doctor_id=doc.id, channel="chat", status="open")
     db.add(consult)

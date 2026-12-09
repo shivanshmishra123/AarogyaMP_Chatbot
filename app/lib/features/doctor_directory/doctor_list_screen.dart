@@ -19,6 +19,117 @@ import '../../core/theme/app_theme.dart';
 import '../../core/router/app_router.dart';
 import '../../widgets/shared_widgets.dart';
 
+const bool _kUseMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+
+String _firstInitial(String name) {
+  final cleaned = name.replaceAll('Dr. ', '').trim();
+  return cleaned.isEmpty ? '?' : cleaned.substring(0, 1).toUpperCase();
+}
+
+/// Shared live/mock consultation entry point used by both the doctor card and
+/// the doctor profile screen. Keeping it in one place prevents the card from
+/// drifting back to a mock-only consultation id in live mode.
+Future<void> startDoctorChat({
+  required BuildContext context,
+  required WidgetRef ref,
+  required Doctor doctor,
+  void Function(bool)? onLoading,
+}) async {
+  if (_startingChats.contains(doctor.id)) return;
+  _startingChats.add(doctor.id);
+  try {
+    await _startDoctorChatInner(
+      context: context,
+      ref: ref,
+      doctor: doctor,
+      onLoading: onLoading,
+    );
+  } finally {
+    _startingChats.remove(doctor.id);
+  }
+}
+
+final Set<String> _startingChats = <String>{};
+
+Future<void> _startDoctorChatInner({
+  required BuildContext context,
+  required WidgetRef ref,
+  required Doctor doctor,
+  void Function(bool)? onLoading,
+}) async {
+  final auth = ref.read(authProvider);
+  if (!auth.isAuthenticated) {
+    context.go(Routes.login);
+    return;
+  }
+  if (auth.role != UserRole.patient) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Only patients can start a consultation.')),
+    );
+    return;
+  }
+
+  void open(String consultationId) {
+    ref.read(authProvider.notifier).saveDoctorConsultation(
+          doctorId: doctor.id,
+          consultationId: consultationId,
+          doctorName: doctor.name,
+          specialty: doctor.specialty,
+        );
+    if (!context.mounted) return;
+    context.push(
+      Routes.chat.replaceAll(':consultationId', consultationId),
+      extra: {'doctorName': doctor.name, 'doctorId': doctor.id},
+    );
+  }
+
+  if (_kUseMocks) {
+    open('mock-consult-${doctor.id}');
+    return;
+  }
+
+  // A new assessment should go into a new thread, not an older one that is
+  // already linked to a different symptom report.
+  final hasNewAssessment = auth.lastSymptomReportId != null;
+  final existing =
+      ref.read(authProvider.notifier).getConsultationIdForDoctor(doctor.id);
+  if (!hasNewAssessment && existing != null && existing.isNotEmpty) {
+    ref.read(authProvider.notifier).setLastConsultation(
+          consultationId: existing,
+          doctorName: doctor.name,
+        );
+    open(existing);
+    return;
+  }
+
+  onLoading?.call(true);
+  try {
+    final consultationId = await ref
+        .read(consultationServiceProvider)
+        .createConsultation(
+          doctorId: doctor.id,
+          symptomReportId: auth.lastSymptomReportId,
+        );
+    ref.read(authProvider.notifier).setLastSymptomReportId(null);
+    open(consultationId);
+  } catch (e) {
+    if (!context.mounted) return;
+    final message = e.toString().contains('401')
+        ? 'Session expired. Please log in again.'
+        : e.toString().contains('403')
+            ? 'This doctor is not accepting consultations yet.'
+            : 'Could not start consultation. Please try again.';
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: AppColors.riskHighText,
+      ),
+    );
+  } finally {
+    onLoading?.call(false);
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Doctor List Screen
 // ─────────────────────────────────────────────────────────────────────────────
@@ -40,6 +151,17 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
   double? _lat;
   double? _lng;
   bool _locationDenied = false;
+  String? _cityLabel;
+
+  /// Manual fallback when GPS is denied/unavailable. Coordinates are city
+  /// centres used only for distance sorting/filtering — not patient data.
+  static const Map<String, List<double>> _cities = {
+    'Bhopal': [23.2599, 77.4126],
+    'Indore': [22.7196, 75.8577],
+    'Jabalpur': [23.1815, 79.9864],
+    'Gwalior': [26.2183, 78.1828],
+    'Ujjain': [23.1765, 75.7885],
+  };
 
   static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
 
@@ -53,7 +175,10 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
     'Orthopedic Specialist',
     'Neurologist',
     'Gastroenterologist',
-    'Gynecologist',
+    'Urologist',
+    'Endocrinologist',
+    'Ophthalmologist',
+    'Gynecologist / Obstetrician',
     'Mental Health Professional',
   ];
 
@@ -110,6 +235,7 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
       setState(() {
         _lat = pos.latitude;
         _lng = pos.longitude;
+        _cityLabel = null;
         _locationDenied = false;
         _loadDoctors();
       });
@@ -133,19 +259,41 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
     }
   }
 
-  void _setBhopalDemoLocation() {
+  Future<void> _chooseCity() async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return SimpleDialog(
+          title: const Text('Choose your city'),
+          children: _cities.keys
+              .map(
+                (city) => SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialogContext, city),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(city),
+                  ),
+                ),
+              )
+              .toList(),
+        );
+      },
+    );
+    if (selected == null || !mounted) return;
+    final coords = _cities[selected]!;
     setState(() {
-      _lat = 23.2599;
-      _lng = 77.4126;
+      _lat = coords[0];
+      _lng = coords[1];
+      _cityLabel = selected;
       _locationDenied = false;
       _loadDoctors();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('भोपाल संदर्भ स्थान सेट किया गया (Bhopal Central MP set)'),
-          duration: Duration(seconds: 2),
+        SnackBar(
+          content: Text('Location set to $selected'),
+          duration: const Duration(seconds: 2),
           backgroundColor: AppColors.primary,
         ),
       );
@@ -156,8 +304,12 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
     final specialty = _selectedSpecialty == 'All' ? null : _selectedSpecialty;
 
     if (_useMocks) {
-      _doctorsFuture =
-          ref.read(mockServiceProvider).getDoctors(specialty: specialty);
+      _doctorsFuture = ref.read(mockServiceProvider).getDoctors(
+            specialty: specialty,
+            lat: _lat,
+            lng: _lng,
+            radiusKm: _selectedRadiusKm,
+          );
     } else {
       _doctorsFuture = ref.read(doctorServiceProvider).getDoctors(
             specialty: specialty,
@@ -226,8 +378,8 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                             ),
                             Text(
                               _lat != null && _lng != null
-                                  ? (_lat == 23.2599 && _lng == 77.4126
-                                      ? (isHindi ? 'अरेरा कॉलोनी, भोपाल' : 'Arera Colony, Bhopal')
+                                  ? (_cityLabel != null
+                                      ? _cityLabel!
                                       : 'GPS: ${_lat!.toStringAsFixed(2)}°N, ${_lng!.toStringAsFixed(2)}°E')
                                   : (isHindi ? 'स्थान अनिर्धारित' : 'Location Not Set'),
                               style: const TextStyle(
@@ -243,13 +395,19 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      // Action buttons: GPS detection + Bhopal Demo Quick Preset
+                      // Action buttons: GPS detection + manual city fallback
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            onPressed: _setBhopalDemoLocation,
-                            tooltip: isHindi ? 'भोपाल डेमो स्थान' : 'Bhopal Demo',
+                            onPressed: () => context.push(Routes.doctorMap),
+                            tooltip: isHindi ? 'मानचित्र' : 'Map view',
+                            icon: const Icon(Icons.map_rounded, size: 18, color: AppColors.primary),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          IconButton(
+                            onPressed: _chooseCity,
+                            tooltip: isHindi ? 'शहर चुनें' : 'Choose city',
                             icon: const Icon(Icons.location_city_rounded, size: 18, color: AppColors.secondary),
                             visualDensity: VisualDensity.compact,
                           ),
@@ -301,7 +459,7 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                           child: Text(
                             _lat != null && _lng != null
                                 ? (isHindi ? 'दूरी गणना सक्रिय' : 'Distance calculation active')
-                                : (isHindi ? 'दूरी देखने के लिए जीपीएस अथवा भोपाल डेमो चुनें' : 'Enable GPS or select Bhopal demo to see distance'),
+                                : (isHindi ? 'दूरी देखने के लिए जीपीएस अथवा शहर चुनें' : 'Enable GPS or choose a city to see distance'),
                             style: const TextStyle(
                               fontFamily: 'NotoSans',
                               fontSize: 11,
@@ -342,13 +500,14 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                       ),
                     ),
                     TextButton(
-                      onPressed: _setBhopalDemoLocation,
+                      onPressed: _chooseCity,
                       style: TextButton.styleFrom(
                         padding: EdgeInsets.zero,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      child: const Text('भोपाल चुनें',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF059669))),
+                      child: Text(
+                          isHindi ? 'शहर चुनें' : 'Choose city',
+                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF059669))),
                     ),
                   ],
                 ),
@@ -503,9 +662,11 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                             setState(() {
                               _selectedRadiusKm = r;
                               if (r != null && _lat == null) {
-                                // Auto-set Bhopal demo coordinates if user wants to filter distance but GPS is unset
+                                // Distance filtering needs an origin. Default to
+                                // Bhopal until the patient picks a city or GPS.
                                 _lat = 23.2599;
                                 _lng = 77.4126;
+                                _cityLabel = 'Bhopal';
                               }
                               _loadDoctors();
                             });
@@ -575,7 +736,9 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                       ),
                     );
                   }
-                  final doctors = snap.data ?? [];
+                  final doctors = (snap.data ?? [])
+                      .where((doctor) => doctor.isVerified)
+                      .toList();
                   if (doctors.isEmpty) {
                     return Center(
                       child: Padding(
@@ -623,12 +786,12 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                                   foregroundColor: Colors.white,
                                 ),
                               ),
-                            if (_lat == null || _lat != 23.2599) ...[
+                            if (_lat == null) ...[
                               const SizedBox(height: 8),
                               OutlinedButton.icon(
-                                onPressed: _setBhopalDemoLocation,
+                                onPressed: _chooseCity,
                                 icon: const Icon(Icons.location_city_rounded, size: 16),
-                                label: const Text('भोपाल डेमो स्थान सेट करें (Bhopal Demo)'),
+                                label: Text(isHindi ? 'शहर चुनें' : 'Choose a city'),
                               ),
                             ],
                           ],
@@ -676,6 +839,15 @@ class _DoctorCard extends ConsumerWidget {
 
   const _DoctorCard({required this.doctor, required this.onTap});
 
+  String? _todayHours(Doctor doctor) {
+    final availability = doctor.availability;
+    if (availability == null || availability.isEmpty) return null;
+    const keys = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    final key = keys[(DateTime.now().weekday - 1).clamp(0, 6)];
+    final value = availability[key]?.toString();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!doctor.isVerified) return const SizedBox.shrink();
@@ -710,7 +882,7 @@ class _DoctorCard extends ConsumerWidget {
                 radius: 24,
                 backgroundColor: accentColor.withValues(alpha: 0.12),
                 child: Text(
-                  doctor.name.replaceAll('Dr. ', '').substring(0, 1),
+                  _firstInitial(doctor.name),
                   style: TextStyle(
                     fontFamily: 'NotoSans',
                     fontSize: 18,
@@ -823,31 +995,34 @@ class _DoctorCard extends ConsumerWidget {
             ),
           const SizedBox(height: 8),
 
-          // OPD Status Line
-          Row(
-            children: [
-              const Icon(Icons.circle, size: 8, color: AppColors.primary),
-              const SizedBox(width: 6),
-              Text(
-                isHindi ? 'आज उपलब्ध' : 'Open Today',
-                style: const TextStyle(
-                  fontFamily: 'NotoSans',
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+          // OPD hours from the verified record (never a fabricated schedule)
+          if (_todayHours(doctor) != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.circle, size: 8, color: AppColors.primary),
+                const SizedBox(width: 6),
+                Text(
+                  isHindi ? 'आज के घंटे' : "Today's hours",
+                  style: const TextStyle(
+                    fontFamily: 'NotoSans',
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primary,
+                  ),
                 ),
-              ),
-              const Spacer(),
-              const Text(
-                'OPD: 10:00 AM - 2:00 PM',
-                style: TextStyle(
-                  fontFamily: 'NotoSans',
-                  fontSize: 11,
-                  color: AppColors.onSurfaceVariant,
+                const Spacer(),
+                Text(
+                  _todayHours(doctor)!,
+                  style: const TextStyle(
+                    fontFamily: 'NotoSans',
+                    fontSize: 11,
+                    color: AppColors.onSurfaceVariant,
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
 
           // Dual High-Affordance Action Buttons (Stitch Spec: 44px min height)
@@ -858,8 +1033,14 @@ class _DoctorCard extends ConsumerWidget {
                   child: ElevatedButton.icon(
                     onPressed: () async {
                       final uri = Uri.parse('tel:${doctor.phone}');
-                      // ignore: deprecated_member_use
-                      await launchUrl(uri);
+                      if (await canLaunchUrl(uri)) {
+                        await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      } else {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                          const SnackBar(content: Text('Could not open the phone dialer.')),
+                        );
+                      }
                     },
                     icon: const Icon(Icons.call, size: 15),
                     label: Text(isHindi ? 'कॉल करें' : 'Call'),
@@ -904,19 +1085,11 @@ class _DoctorCard extends ConsumerWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: ElevatedButton.icon(
-                  onPressed: () {
-                    final consultId = 'mock-consult-${doctor.id}';
-                    ref.read(authProvider.notifier).saveDoctorConsultation(
-                          doctorId: doctor.id,
-                          consultationId: consultId,
-                          doctorName: doctor.name,
-                          specialty: doctor.specialty,
-                        );
-                    context.push(
-                      Routes.chat.replaceAll(':consultationId', consultId),
-                      extra: {'doctorName': doctor.name, 'doctorId': doctor.id},
-                    );
-                  },
+                  onPressed: () => startDoctorChat(
+                    context: context,
+                    ref: ref,
+                    doctor: doctor,
+                  ),
                   icon: const Icon(Icons.chat_bubble_outline_rounded, size: 14),
                   label: Text(isHindi ? 'चैट' : 'Chat'),
                   style: ElevatedButton.styleFrom(
@@ -974,82 +1147,16 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
   }
 
   /// In live mode: POST /api/consultations → navigate to real chat.
-  /// In mock mode: navigate with mock ID (unchanged from M1).
+  /// In mock mode: navigate with mock ID.
   Future<void> _startChat(BuildContext context, Doctor doc) async {
-    if (_useMocks) {
-      final consultId = 'mock-consult-${doc.id}';
-      ref.read(authProvider.notifier).saveDoctorConsultation(
-            doctorId: doc.id,
-            consultationId: consultId,
-            doctorName: doc.name,
-            specialty: doc.specialty,
-          );
-      context.push(
-        Routes.chat.replaceAll(':consultationId', consultId),
-        extra: {'doctorName': doc.name, 'doctorId': doc.id},
-      );
-      return;
-    }
-
-    // Live: check if consultation already exists with this doctor (reopen existing thread)
-    final existingConsultId =
-        ref.read(authProvider.notifier).getConsultationIdForDoctor(doc.id);
-    if (existingConsultId != null && existingConsultId.isNotEmpty) {
-      ref.read(authProvider.notifier).setLastConsultation(
-            consultationId: existingConsultId,
-            doctorName: doc.name,
-          );
-      context.push(
-        Routes.chat.replaceAll(':consultationId', existingConsultId),
-        extra: {'doctorName': doc.name, 'doctorId': doc.id},
-      );
-      return;
-    }
-
-    // No existing consultation: create consultation on server, then navigate
-    setState(() => _isCreatingConsult = true);
-    final nav = context; // capture context before async gap
-    try {
-      final auth = ref.read(authProvider);
-      final symptomReportId = auth.lastSymptomReportId; // may be null (general consult)
-      final consultationId = await ref
-          .read(consultationServiceProvider)
-          .createConsultation(
-            doctorId: doc.id,
-            symptomReportId: symptomReportId,
-          );
-      ref.read(authProvider.notifier).saveDoctorConsultation(
-            doctorId: doc.id,
-            consultationId: consultationId,
-            doctorName: doc.name,
-            specialty: doc.specialty,
-          );
-      if (!nav.mounted) return;
-      nav.push(
-        Routes.chat.replaceAll(':consultationId', consultationId),
-        extra: {'doctorName': doc.name, 'doctorId': doc.id},
-      );
-    } catch (e) {
-      if (!nav.mounted) return;
-      ScaffoldMessenger.of(nav).showSnackBar(
-        SnackBar(
-          content: Text('Could not start consultation: ${_shortError(e)}'),
-          backgroundColor: AppColors.riskHighBg,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _isCreatingConsult = false);
-    }
-  }
-
-  String _shortError(Object e) {
-    final s = e.toString();
-    if (s.contains('404')) return 'Doctor not found.';
-    if (s.contains('401')) return 'Session expired. Please log in again.';
-    if (s.contains('connection') || s.contains('Socket')) {
-      return 'No connection.';
-    }
-    return 'Please try again.';
+    await startDoctorChat(
+      context: context,
+      ref: ref,
+      doctor: doc,
+      onLoading: (loading) {
+        if (mounted) setState(() => _isCreatingConsult = loading);
+      },
+    );
   }
 
   @override
@@ -1108,7 +1215,7 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
                       ),
                       child: Center(
                         child: Text(
-                          doc.name.replaceAll('Dr. ', '').substring(0, 1),
+                          _firstInitial(doc.name),
                           style: const TextStyle(
                             fontFamily: 'NotoSans',
                             fontSize: 30,
@@ -1159,26 +1266,41 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
                             color: AppColors.primary,
                             onTap: () async {
                               final uri = Uri.parse('tel:${doc.phone}');
-                              if (await canLaunchUrl(uri)) await launchUrl(uri);
+                              if (await canLaunchUrl(uri)) {
+                                await launchUrl(uri, mode: LaunchMode.externalApplication);
+                              } else {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                  const SnackBar(content: Text('Could not open the phone dialer.')),
+                                );
+                              }
                             },
                           ),
                         ),
                         const SizedBox(width: 12),
-                        Expanded(
-                          child: _ContactButton(
-                            icon: Icons.email_outlined,
-                            label: 'Email',
-                            color: AppColors.secondary,
-                            onTap: () async {
-                              if (doc.email == null) return;
-                              final uri = Uri.parse(
-                                'mailto:${doc.email}?subject=Consultation%20Request%20via%20AarogyaMP',
-                              );
-                              if (await canLaunchUrl(uri)) await launchUrl(uri);
-                            },
+                        if (doc.email != null) ...[
+                          Expanded(
+                            child: _ContactButton(
+                              icon: Icons.email_outlined,
+                              label: 'Email',
+                              color: AppColors.secondary,
+                              onTap: () async {
+                                final uri = Uri.parse(
+                                  'mailto:${doc.email}?subject=Consultation%20Request%20via%20AarogyaMP',
+                                );
+                                if (await canLaunchUrl(uri)) {
+                                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                } else {
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                    const SnackBar(content: Text('Could not open the email app.')),
+                                  );
+                                }
+                              },
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
+                          const SizedBox(width: 12),
+                        ],
                         Expanded(
                           child: _ContactButton(
                             icon: Icons.chat_bubble_outline_rounded,

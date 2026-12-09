@@ -1,25 +1,27 @@
 // AarogyaMP — Emergency SOS Active Screen (M1 / M3 — Person C)
 // Aligned with Stitch UI Screen 7: projects/5690353454197586822/screens/7b8d973f19b04a4bb6fc4cff5e7c66c2
-// Reference §10, §12, §18: Strict Non-Diagnostic disclaimer, 108 ambulance dispatch, 104 helpline, Hamidia Hospital trauma triage.
+// Reference §10, §12, §18: Strict non-diagnostic copy, 108 ambulance dispatch, 104 helpline, no fabricated facility data.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/models/assessment_model.dart';
+import '../../core/providers/locale_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/router/app_router.dart';
 
-class EmergencyScreen extends StatefulWidget {
+class EmergencyScreen extends ConsumerStatefulWidget {
   final AssessmentResult? result;
 
   const EmergencyScreen({super.key, this.result});
 
   @override
-  State<EmergencyScreen> createState() => _EmergencyScreenState();
+  ConsumerState<EmergencyScreen> createState() => _EmergencyScreenState();
 }
 
-class _EmergencyScreenState extends State<EmergencyScreen>
+class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
@@ -28,6 +30,7 @@ class _EmergencyScreenState extends State<EmergencyScreen>
   @override
   void initState() {
     super.initState();
+    _activeLang = ref.read(isHindiProvider) ? 'hi' : 'en';
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1000),
@@ -657,7 +660,7 @@ class _EmergencyScreenState extends State<EmergencyScreen>
     );
   }
 
-  // ── Nearest Emergency Trauma Facility Card ────────────────────────────────
+  // ── Emergency Care Finder (no fabricated facility/phone data) ────────────
   Widget _buildNearestTraumaCard() {
     return Container(
       padding: const EdgeInsets.all(16),
@@ -673,115 +676,66 @@ class _EmergencyScreenState extends State<EmergencyScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(Icons.local_hospital_rounded, color: AppColors.primary, size: 20),
-                  SizedBox(width: 6),
-                  Text(
-                    'नजदीकी ट्रॉमा सेंटर • Nearest Emergency',
-                    style: TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primary,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF99EFE5),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  '3.2 km',
-                  style: TextStyle(
-                    fontFamily: 'NotoSans',
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFF006F67),
-                  ),
+              const Icon(Icons.local_hospital_rounded, color: AppColors.primary, size: 20),
+              const SizedBox(width: 6),
+              Text(
+                _activeLang == 'hi'
+                    ? 'नजदीकी आपातकालीन देखभाल'
+                    : 'Nearest Emergency Care',
+                style: const TextStyle(
+                  fontFamily: 'NotoSans',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.primary,
+                  letterSpacing: 0.3,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 10),
-
-          const Text(
-            'हमीदिया अस्पताल (Hamidia Hospital Trauma Centre)',
-            style: TextStyle(
+          Text(
+            _activeLang == 'hi'
+                ? 'यह ऐप किसी विशिष्ट अस्पताल की उपलब्धता सत्यापित नहीं कर सकता। तुरंत 108 पर कॉल करें या मानचित्र में नजदीकी आपातकालीन विभाग खोजें।'
+                : 'This app cannot verify a specific facility\'s availability. Call 108 now, or open maps to find the nearest emergency department.',
+            style: const TextStyle(
               fontFamily: 'NotoSans',
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF0A1F1E),
-            ),
-          ),
-          const SizedBox(height: 2),
-          const Text(
-            'रॉयल मार्केट, मेडिकल कॉलेज कैंपस, भोपाल (MP)',
-            style: TextStyle(
-              fontFamily: 'NotoSans',
-              fontSize: 13,
+              fontSize: 12,
               color: Color(0xFF3E4943),
+              height: 1.4,
             ),
           ),
-          const SizedBox(height: 12),
-
-          // Map indicator preview block
-          Container(
-            height: 60,
-            decoration: BoxDecoration(
-              color: const Color(0xFFDCF2F0),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFBDC9C1)),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x10000000), blurRadius: 4),
-                    ],
-                  ),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.fmd_bad_rounded, color: AppColors.emergencyRed, size: 16),
-                      SizedBox(width: 6),
-                      Text(
-                        'Emergency Wing Active • 24x7 Ready',
-                        style: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF0A1F1E),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Action Split Buttons
+          const SizedBox(height: 14),
           Row(
             children: [
               Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () => _makeCall('108'),
+                  icon: const Icon(Icons.call_rounded, size: 18, color: Colors.white),
+                  label: Text(
+                    _activeLang == 'hi' ? '108 पर कॉल करें' : 'Call 108',
+                    style: const TextStyle(
+                      fontFamily: 'NotoSans',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.emergencyRed,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () => _makeCall('07552540590'),
-                  icon: const Icon(Icons.phone_in_talk_rounded, size: 18, color: AppColors.primary),
-                  label: const Text(
-                    '0755-2540590',
-                    style: TextStyle(
+                  onPressed: () => _openMaps('emergency hospital near me'),
+                  icon: const Icon(Icons.directions_rounded, size: 18, color: AppColors.primary),
+                  label: Text(
+                    _activeLang == 'hi' ? 'मानचित्र खोलें' : 'Open Maps',
+                    style: const TextStyle(
                       fontFamily: 'NotoSans',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -791,27 +745,6 @@ class _EmergencyScreenState extends State<EmergencyScreen>
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     side: const BorderSide(color: Color(0xFFBDC9C1)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => _openMaps('Hamidia Hospital Bhopal Madhya Pradesh'),
-                  icon: const Icon(Icons.directions_rounded, size: 18, color: Colors.white),
-                  label: Text(
-                    _activeLang == 'hi' ? 'रास्ता देखें' : 'Get Route',
-                    style: const TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
@@ -868,21 +801,18 @@ class _EmergencyScreenState extends State<EmergencyScreen>
 
           if (triggers != null && triggers.isNotEmpty)
             ...triggers.map((t) => _buildTriggerItem(t.ruleId, t.description))
-          else ...[
-            _buildTriggerItem(
-              _activeLang == 'hi' ? 'सांस लेने में कठिनाई' : 'Shortness of Breath',
+          else
+            Text(
               _activeLang == 'hi'
-                  ? 'मूल्यांकन के दौरान गंभीर सांस की समस्या रिपोर्ट की गई'
-                  : 'Severe respiratory distress reported during evaluation',
+                  ? 'आपकी रिपोर्ट को नियम-आधारित सुरक्षा मानदंडों द्वारा आपातकालीन के रूप में चिह्नित किया गया है।'
+                  : 'Your report was flagged as an emergency by rule-based safety criteria.',
+              style: const TextStyle(
+                fontFamily: 'NotoSans',
+                fontSize: 12,
+                color: Color(0xFF3E4943),
+                height: 1.4,
+              ),
             ),
-            const SizedBox(height: 8),
-            _buildTriggerItem(
-              _activeLang == 'hi' ? 'रक्तचाप में अत्यधिक वृद्धि' : 'Critical Blood Pressure',
-              _activeLang == 'hi'
-                  ? 'अत्यधिक उच्च सिस्टोलिक रक्तचाप'
-                  : 'Critical vital indicator flag (severe systolic elevation)',
-            ),
-          ],
           const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.all(8),

@@ -40,7 +40,7 @@ class Doctor(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     specialty: Mapped[str] = mapped_column(String, nullable=False)
     qualification: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    phone: Mapped[str] = mapped_column(String, nullable=False)
+    phone: Mapped[str] = mapped_column(String, nullable=False, unique=True)
     email: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     hospital: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

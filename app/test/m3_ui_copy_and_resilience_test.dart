@@ -135,12 +135,12 @@ void main() {
   group('Milestone 3 — Clinical Copy Audit of Mock Assessment Data', () {
     test('mock_assessments.json contains no forbidden diagnosis language', () {
       final file = File('lib/mocks/mock_assessments.json');
-      if (!file.existsSync()) {
-        // Fallback relative path when running from app/
-        final fallback = File('app/lib/mocks/mock_assessments.json');
-        if (!fallback.existsSync()) return;
-      }
-      final jsonPath = file.existsSync() ? file.path : 'app/lib/mocks/mock_assessments.json';
+      expect(
+        file.existsSync(),
+        isTrue,
+        reason: 'mock_assessments.json must exist for the clinical copy audit',
+      );
+      final jsonPath = file.path;
       final jsonString = File(jsonPath).readAsStringSync();
       final data = json.decode(jsonString) as Map<String, dynamic>;
 

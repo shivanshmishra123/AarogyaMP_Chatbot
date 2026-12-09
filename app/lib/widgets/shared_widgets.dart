@@ -448,7 +448,7 @@ void showPatientProfileSheet(BuildContext context, WidgetRef ref) {
   final auth = ref.read(authProvider);
   final isHindi = ref.read(isHindiProvider);
   final nameDisplay = auth.name ?? (isHindi ? 'अतिथि नागरिक' : 'Guest Citizen');
-  final phoneDisplay = auth.phone ?? '+91 98765 00000';
+  final phoneDisplay = auth.phone ?? (isHindi ? 'फ़ोन उपलब्ध नहीं' : 'Phone not provided');
 
   showModalBottomSheet(
     context: context,
@@ -495,22 +495,23 @@ void showPatientProfileSheet(BuildContext context, WidgetRef ref) {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryLight,
-                            borderRadius: BorderRadius.circular(9999),
-                          ),
-                          child: Text(
-                            isHindi ? 'सत्यापित' : 'Verified',
-                            style: const TextStyle(
-                              fontFamily: 'NotoSans',
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryDark,
+                        if (auth.isDoctorVerified)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: AppColors.primaryLight,
+                              borderRadius: BorderRadius.circular(9999),
+                            ),
+                            child: Text(
+                              isHindi ? 'सत्यापित' : 'Verified',
+                              style: const TextStyle(
+                                fontFamily: 'NotoSans',
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.primaryDark,
+                              ),
                             ),
                           ),
-                        ),
                       ],
                     ),
                     const SizedBox(height: 2),

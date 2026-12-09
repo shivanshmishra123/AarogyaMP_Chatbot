@@ -5,8 +5,9 @@ Person B owns this file.
 This is the LLM integration layer. It runs ONLY when emergency_rule_engine returns
 is_emergency=False (Stage 4 of the pipeline).
 
-Provider: Groq (OpenAI-compatible endpoint)
-  LLM_BASE_URL and LLM_MODEL from config/env.
+Provider: any OpenAI-compatible endpoint. Default runtime is self-hosted Ollama
+(see docs/LOCAL_AI_SETUP.md); Groq/OpenAI remain config-only swaps.
+  LLM_BASE_URL, LLM_MODEL, LLM_API_KEY from config/env.
 
 Key contracts (Reference §9):
   - Input: raw_text + duration + vitals + fixed specialty list from specialty_map.yaml
@@ -83,7 +84,9 @@ read, not a medical diagnosis."
 7. recommendation_text MUST be actionable — tell the patient what to do next \
 (e.g. "consult a doctor", "monitor symptoms", "seek urgent care if X develops") — \
 but never imply that you are providing a definitive medical conclusion.
-8. Output STRICT JSON conforming exactly to the provided schema. No prose outside JSON."""
+8. Output STRICT JSON conforming exactly to the provided schema. No prose outside JSON.
+9. Provide 2-5 plausible possible conditions, ordered by likelihood. It is acceptable to include a serious condition as a possibility when the symptoms could fit it; express uncertainty with the likelihood/confidence fields rather than omitting it. Never present any condition as confirmed.
+10. Language: follow the response-language instruction in the user message for the possible condition names and recommendation_text. Keep JSON keys and recommended_specialty exactly in English from the fixed list, and keep the disclaimer exactly as specified above."""
 
 
 # ── Prompt assembly ───────────────────────────────────────────
@@ -102,6 +105,12 @@ def _build_user_prompt(
     specialties = get_all_specialties()
 
     parts = [f"Patient symptoms: {raw_text}"]
+
+    has_devanagari = any("\u0900" <= ch <= "\u097F" for ch in raw_text)
+    parts.append(
+        "Response language for possible condition names and recommendation_text: "
+        + ("Hindi (Devanagari)" if has_devanagari else "English")
+    )
 
     if duration_text:
         parts.append(f"Duration: {duration_text}")
@@ -175,15 +184,81 @@ def _parse_and_validate(raw_response: str) -> Optional[LLMAssessmentOutput]:
     """
     cleaned = _strip_markdown_fences(raw_response)
     try:
-        data = json.loads(cleaned)
+        # strict=False tolerates raw newlines/control characters that smaller
+        # models often put inside JSON strings.
+        data = json.loads(cleaned, strict=False)
     except json.JSONDecodeError as e:
         logger.warning("JSON parse failed: %s", e)
         return None
 
+    if not isinstance(data, dict):
+        logger.warning("LLM response was not a JSON object")
+        return None
+
+    # Small multilingual models often omit confidence/supporting_symptoms/
+    # disclaimer, or return an empty specialty. Treat those as optional and
+    # fill safe backend defaults instead of discarding the assessment.
+    risk = str(data.get("risk_level") or "").strip().upper()
+    if risk == "EMERGENCY":
+        # The deterministic rule engine owns EMERGENCY; the LLM may only
+        # escalate to HIGH.
+        risk = "HIGH"
+    if risk not in {"LOW", "MODERATE", "HIGH"}:
+        logger.warning("LLM response had invalid/missing risk_level: %r", data.get("risk_level"))
+        return None
+
+    raw_conditions = data.get("possible_conditions")
+    conditions = []
+    if isinstance(raw_conditions, list):
+        for item in raw_conditions:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            likelihood = str(item.get("likelihood") or "medium").strip().lower()
+            if likelihood not in {"high", "medium", "low"}:
+                likelihood = "medium"
+            conditions.append({"name": name, "likelihood": likelihood})
+    if not conditions:
+        logger.warning("LLM response had no usable possible_conditions")
+        return None
+
+    recommendation = str(data.get("recommendation_text") or "").strip()
+    if not recommendation:
+        logger.warning("LLM response had no recommendation_text")
+        return None
+
+    confidence = str(data.get("confidence") or "medium").strip().lower()
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "medium"
+
+    symptoms = data.get("supporting_symptoms")
+    if isinstance(symptoms, str):
+        symptoms = [symptoms]
+    if not isinstance(symptoms, list):
+        symptoms = []
+    symptoms = [str(s).strip() for s in symptoms if str(s).strip()]
+
+    specialty = str(data.get("recommended_specialty") or "General Physician").strip()
+    disclaimer = str(data.get("disclaimer") or "").strip()
+    if not disclaimer:
+        disclaimer = (
+            "This is an AI-generated possible-conditions read, not a medical diagnosis."
+        )
+
     try:
-        return LLMAssessmentOutput(**data)
+        return LLMAssessmentOutput(
+            risk_level=risk,
+            confidence=confidence,
+            possible_conditions=conditions,
+            supporting_symptoms=symptoms,
+            recommended_specialty=specialty or "General Physician",
+            recommendation_text=recommendation,
+            disclaimer=disclaimer,
+        )
     except ValidationError as e:
-        logger.warning("Pydantic validation failed: %s", e)
+        logger.warning("Pydantic validation failed after normalization: %s", e)
         return None
 
 
@@ -200,7 +275,7 @@ async def _call_llm(user_prompt: str) -> Optional[str]:
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.3,
-                max_tokens=500,
+                max_tokens=settings.LLM_MAX_TOKENS,
             ),
             timeout=float(settings.LLM_TIMEOUT_SECONDS),
         )
@@ -270,7 +345,7 @@ def _record_metric_success() -> None:
 
 # ── Public API ────────────────────────────────────────────────
 
-async def analyze(
+async def _analyze_impl(
     raw_text: str,
     duration_text: Optional[str],
     temperature_f: Optional[float] = None,
@@ -281,7 +356,8 @@ async def analyze(
     age: Optional[int] = None,
 ) -> Tuple[Optional[LLMAssessmentOutput], str]:
     """
-    Call Groq LLM with assembled prompt, parse + validate §9 JSON schema.
+    Call the configured OpenAI-compatible LLM with assembled prompt, then parse
+    and validate the §9 JSON schema.
 
     Returns: (LLMAssessmentOutput or None, ai_status)
       ai_status: "ok" | "unavailable"
@@ -333,5 +409,38 @@ async def analyze(
     except Exception as exc:
         logger.error("Unexpected exception in ai_symptom_engine.analyze: %s", exc, exc_info=True)
         _record_metric_failure(f"unhandled_exception: {type(exc).__name__}")
+        return None, "unavailable"
+
+
+async def analyze(
+    raw_text: str,
+    duration_text: Optional[str],
+    temperature_f: Optional[float] = None,
+    heart_rate_bpm: Optional[int] = None,
+    systolic_bp: Optional[int] = None,
+    diastolic_bp: Optional[int] = None,
+    spo2_pct: Optional[int] = None,
+    age: Optional[int] = None,
+) -> Tuple[Optional[LLMAssessmentOutput], str]:
+    """
+    Public entry point with ONE overall deadline covering both the first call
+    and the retry. Without this, two 75s calls could exceed the Flutter client's
+    receive timeout and produce a duplicate assessment on retry.
+    """
+    try:
+        async with asyncio.timeout(float(settings.LLM_TIMEOUT_SECONDS)):
+            return await _analyze_impl(
+                raw_text,
+                duration_text,
+                temperature_f,
+                heart_rate_bpm,
+                systolic_bp,
+                diastolic_bp,
+                spo2_pct,
+                age,
+            )
+    except TimeoutError:
+        logger.warning("AI assessment exceeded the overall deadline")
+        _record_metric_failure("overall_timeout")
         return None, "unavailable"
 

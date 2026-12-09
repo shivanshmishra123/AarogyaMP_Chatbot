@@ -17,7 +17,14 @@ if settings.DATABASE_URL.startswith("sqlite"):
         if db_path and not db_path.startswith(":memory:"):
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
 
-engine = create_engine(settings.DATABASE_URL, echo=False, connect_args=connect_args)
+engine = create_engine(
+    settings.DATABASE_URL,
+    echo=False,
+    connect_args=connect_args,
+    pool_pre_ping=True,
+    pool_recycle=1800,
+    pool_timeout=5 if not settings.DATABASE_URL.startswith("sqlite") else 30,
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

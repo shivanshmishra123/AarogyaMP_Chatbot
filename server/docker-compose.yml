@@ -3,10 +3,10 @@ version: "3.9"
 # AarogyaMP — Full Self-Hosted Stack
 # Includes: API server, PostgreSQL, Ollama (local LLM), ntfy (push notifications)
 # Usage:
-#   docker compose up -d                        # start everything with default llama3.1:8b (~4.7GB)
-#   OLLAMA_MODEL=llama3.1:70b-instruct-q4_K_M docker compose up -d  # or override with one command!
+#   docker compose up -d                        # start everything with default gemma3:4b (~3.3GB)
+#   OLLAMA_MODEL=llama3.1:8b docker compose up -d  # or override with one command!
 #   docker compose logs -f api                  # watch server logs
-# On first run, Ollama pulls the model (~4.7GB for 8b). Subsequent restarts are instant.
+# On first run, Ollama pulls the default 3B model (~2.0 GB). Subsequent restarts are instant.
 
 services:
 
@@ -15,10 +15,10 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: aarogya
-      POSTGRES_PASSWORD: aarogya
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aarogya}
       POSTGRES_DB: aarogyamp
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -32,8 +32,8 @@ services:
   # Exposes an OpenAI-compatible API at http://ollama:11434/v1
   # The api service is pre-configured to talk to this endpoint via LLM_BASE_URL.
   #
-  # MODEL CHOICE (controlled by OLLAMA_MODEL env var, default: llama3.1:8b):
-  #   Default:      llama3.1:8b (~4.7 GB, 2-5s response, runs smoothly on 16GB-32GB machines)
+  # MODEL CHOICE (controlled by OLLAMA_MODEL env var, default: gemma3:4b):
+  #   Default:      gemma3:4b (~3.3 GB, best small Hindi/English)
   #   High-res:     llama3.1:70b-instruct-q4_K_M (~40 GB, requires 64GB+ RAM or GPU)
   #   Multilingual: qwen2.5:72b-instruct-q8_0 (~80 GB, requires 128GB RAM or GPU)
   #
@@ -45,10 +45,11 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     environment:
-      # Number of layers to keep in memory (0 = auto / max)
-      - OLLAMA_NUM_PARALLEL=4        # max concurrent requests
-      - OLLAMA_MAX_QUEUE=20          # queue depth for 100-200 peak users
-      - OLLAMA_KEEP_ALIVE=24h        # keep model warm in RAM
+      # Number of parallel requests. 2 is safer on an 8–24 GB GPU; raise only
+      # if the GPU has spare memory.
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
+      - OLLAMA_MAX_QUEUE=${OLLAMA_MAX_QUEUE:-20}
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-24h}
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s
@@ -63,7 +64,7 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     environment:
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma3:4b}
     entrypoint: >
       sh -c "
         echo 'Waiting for Ollama daemon...';
@@ -108,12 +109,13 @@ services:
       - "8000:8000"
     environment:
       # Database (Postgres in Docker)
-      - DATABASE_URL=postgresql+psycopg://aarogya:aarogya@postgres:5432/aarogyamp
-      # LLM — points to local Ollama, NO external API key needed
+      - DATABASE_URL=postgresql+psycopg://aarogya:${POSTGRES_PASSWORD:-aarogya}@postgres:5432/aarogyamp
+      # LLM — points at the compose Ollama service. For a hosted provider, run
+      # the API outside Docker or override this with `docker compose run -e ...`.
       - LLM_BASE_URL=http://ollama:11434/v1
-      - LLM_API_KEY=ollama                   # Ollama ignores this but OpenAI SDK requires non-empty
-      - LLM_MODEL=${OLLAMA_MODEL:-llama3.1:8b}
-      - LLM_TIMEOUT_SECONDS=120              # local inference is slower than Groq
+      - LLM_API_KEY=${LLM_API_KEY:-ollama}
+      - LLM_MODEL=${LLM_MODEL:-${OLLAMA_MODEL:-gemma3:4b}}
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-75}
       # Push via ntfy
       - NTFY_BASE_URL=http://ntfy:80
       # Other settings from .env
@@ -122,18 +124,31 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
-      ntfy:
-        condition: service_healthy
     volumes:
       - ./storage:/app/storage
     command: >
       sh -c "
-        python scripts/seed_doctors.py --quiet &&
         uvicorn app.main:app --host 0.0.0.0 --port 8000
       "
     restart: unless-stopped
+
+  # ── Demo-only synthetic doctor seeder ────────────────────────────────────────
+  # Not started by `docker compose up`. Use:
+  #   docker compose --profile demo run --rm seed-doctors
+  # Never seed verified shared-password doctors in production.
+  seed-doctors:
+    build: .
+    profiles: ["demo"]
+    environment:
+      - DATABASE_URL=postgresql+psycopg://aarogya:${POSTGRES_PASSWORD:-aarogya}@postgres:5432/aarogyamp
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./storage:/app/storage
+    command: ["python", "scripts/seed_doctors.py"]
 
 volumes:
   postgres_data:

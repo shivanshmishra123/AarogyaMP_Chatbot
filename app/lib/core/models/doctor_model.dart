@@ -12,6 +12,8 @@ class Doctor {
   final String? email;
   final String? hospital;
   final String? address;
+  final double? latitude;
+  final double? longitude;
   final Map<String, dynamic>? availability;
   final String verificationStatus;
 
@@ -25,6 +27,8 @@ class Doctor {
     this.email,
     this.hospital,
     this.address,
+    this.latitude,
+    this.longitude,
     this.availability,
     required this.verificationStatus,
   });
@@ -41,10 +45,12 @@ class Doctor {
     email: json['email'] as String?,
     hospital: json['hospital'] as String?,
     address: json['address'] as String?,
+    latitude: (json['latitude'] as num?)?.toDouble(),
+    longitude: (json['longitude'] as num?)?.toDouble(),
     availability: json['availability'] is Map
         ? Map<String, dynamic>.from(json['availability'] as Map)
         : null,
-    verificationStatus: json['verification_status'] as String? ?? 'verified',
+    verificationStatus: json['verification_status'] as String? ?? 'pending',
   );
 }
 

@@ -5,7 +5,7 @@ Person B owns this file.
 
 Purpose (from AAROGYAMP-WORKPLAN.md §M2):
   1. Prompt-quality pass using real (synthetic) end-to-end data flowing
-     through the live Groq pipeline — not just the standalone fixture script.
+     through the configured LLM pipeline — not just the standalone fixture script.
   2. Confirm recommendation_text phrasing is consistently actionable and
      NEVER states a confirmed diagnosis — manual audit pass across all personas.
 
@@ -160,7 +160,7 @@ async def audit_persona(persona: dict) -> dict:
             f"Non-emergency persona triggered emergency: {emergency_result.triggers}"
         )
 
-    # ── Step 2: AI symptom engine (live Groq call) ────────────
+    # ── Step 2: AI symptom engine (live configured LLM) ───────
     ai_result, ai_status = await ai_symptom_engine.analyze(
         raw_text=persona["raw_text"],
         duration_text=persona.get("duration_text"),

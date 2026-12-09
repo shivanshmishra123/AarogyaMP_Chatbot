@@ -4,6 +4,271 @@
 
 ---
 
+## 2026-12-10 — Clinician Approval: Multilingual Emergency Keywords Activated
+
+**Who:** AI session; clinician reviewed the candidate list and approved it.
+
+**What changed:**
+- `server/app/data/emergency_rules.yaml` now contains the approved:
+  - `keywords_en_extra` — expanded English phrases (chest pressure/tightness, can't breathe, loss of consciousness, stroke signs, severe bleeding, seizure, suicidal/overdose, etc.)
+  - `keywords_hi` — Devanagari Hindi phrases
+  - `keywords_hinglish` — Latin-script Hinglish phrases
+- `emergency_rule_engine.py` matches all three lists in addition to the base `keywords` list.
+- Regression tests added for approved Hindi, Hinglish, and English-extension phrases.
+- `docs/EMERGENCY_KEYWORDS.md` is now the approved, active record (renamed from the draft file).
+- `persona_high` was changed from “chest tightness + breathlessness” to “high fever + severe body pain + dizziness” because the newly approved “chest tightness” phrase correctly makes the old fixture an EMERGENCY. The fixture still tests a HIGH non-emergency path. This is a test-data change, not a weakening of the rule.
+
+**Clinician sign-off:** keyword lists approved 2026-12-10. This covers the phrase
+lists only. **Vital-sign thresholds and combination rules still need formal
+clinical sign-off** and remain developer test values.
+
+**Verification:**
+```
+pytest server/tests -q   → 100 passed
+flutter analyze          → No issues found!
+flutter test             → 19/19 passed
+```
+
+**Gotchas:**
+- Broad approved phrases such as `chest tightness`, `shortness of breath`, and `chest pressure` will now short-circuit to EMERGENCY. That is intentional and clinician-approved; do not remove them without re-review.
+- Any new/changed phrase needs clinician re-review and the emergency regression suite.
+- Hindi/Hinglish matching is substring-based; test real regional phrasing before rollout.
+
+---
+
+## 2026-12-09 — Local AI Root-Cause Fix & 8 GB Mac Validation
+
+**Who:** AI session on the 8 GB M1 MacBook Air.
+
+**Symptom:** local AI “didn’t work” after moving off Groq; a 16 GB machine also errored.
+
+**Root causes found:**
+1. `server/.env` only set `OLLAMA_MODEL=llama3.2`; the backend still defaulted to `LLM_BASE_URL=http://ollama:11434/v1` and `LLM_MODEL=llama3.1:8b`. Running `uvicorn` natively therefore tried to resolve the Docker-only hostname `ollama` and a model that was not pulled.
+2. `server/.env` also had the Docker-only `DATABASE_URL=...@postgres...`, so native `uvicorn` could not reach a database.
+3. `.env.example` / `docker-compose.dev.yml` used `llama3.2:3b-instruct`, which is not an official Ollama tag (the tag is `llama3.2:3b`). A 16 GB machine following that path gets “model not found”.
+4. On 8 GB, Docker Desktop + Postgres + API + Ollama + an 8B model is too heavy; Docker on macOS does not use Metal.
+
+**Fixes:**
+- `config.py`: `LLM_BASE_URL` defaults to `http://localhost:11434/v1`; `LLM_MODEL` is derived from `OLLAMA_MODEL` when unset; laptop default model is `llama3.2:3b`.
+- Docker Compose keeps `LLM_BASE_URL=http://ollama:11434/v1` (not overridden by a native `.env`), defaults to `llama3.2:3b`, and the dev override/invalid `3b-instruct` tag is corrected.
+- Local `server/.env` now uses SQLite (`sqlite:///./storage/demo.db`), local Ollama (`http://localhost:11434/v1`), and `llama3.2:3b` for native runs. Docker Compose still overrides DB/LLM for container runs.
+- Added `server/scripts/test_ollama.py` for a one-command local check.
+- Docs now recommend native Ollama on 8 GB and explain Docker’s macOS GPU limitation.
+
+**Verified on this 8 GB M1 Air (arm64, Ollama 0.40.21, Metal):**
+```
+ollama pull llama3.2:3b
+PYTHONPATH=server .venv/bin/python -m server.scripts.test_ollama --model llama3.2:3b
+  → ai_status: ok, risk MODERATE, General Physician, 6.6s
+
+Native backend + SQLite + Ollama 3B, real POST /api/assessments:
+  → HTTP 200, ai_status: ok, risk MODERATE, 7s end-to-end
+  → GET /api/assessments/{id} returns the persisted assessment
+
+llama3.2:1b also works (~9.5s) but quality is poor (returned LOW risk and duplicate conditions).
+```
+
+**Differential / Hindi prompt update:** the system prompt now asks for 2–5 plausible
+possible conditions (serious ones allowed when they fit), and `max_tokens` is 800.
+No condition is filtered or blacklisted at runtime. The user prompt detects Devanagari
+script and requests Hindi condition names/recommendation text; Latin-script English
+and Hinglish stay English. Tested on 3B: English → English, Devanagari → Hindi,
+Hinglish → English.
+
+**Small-model comparison on the 8 GB M1 Air (native Ollama):**
+| Model | English | Hindi | Hinglish | Notes |
+|---|---|---|---|---|
+| `llama3.2:3b` | 6–12 s, MODERATE | 9–13 s, Hindi | 7–9 s, English | decent; occasional over-call |
+| `qwen2.5:3b` | 8–19 s | 30–50 s, poor/hallucinated terms | 8–15 s | not recommended for Hindi at 3B |
+| `gemma3:4b` | 17–28 s | 18–21 s, good Hindi | 17–18 s | best small multilingual quality tested |
+
+Ollama tags confirmed: `qwen2.5:7b`, `qwen2.5:14b`, `qwen2.5:32b`, `qwen2.5:72b`
+(~4.7/9/20/47 GB).
+
+**Parser hardening:** small models often omit `disclaimer`/`confidence` or put raw
+control characters in strings. `_parse_and_validate` now uses `json.loads(strict=False)`,
+fills the disclaimer/confidence/supporting_symptoms/specialty defaults, normalizes
+likelihoods, and rejects only missing/invalid risk level, conditions, or recommendation.
+This turned Qwen2.5 3B from 100% `ai_status=unavailable` into valid assessments
+(though its Hindi quality is still poor at 3B).
+
+**GPU + model selection:** added `server/docker-compose.gpu.yml` (NVIDIA `gpus: all`),
+`OLLAMA_NUM_PARALLEL`/`OLLAMA_MAX_QUEUE` env controls, `LLM_MAX_TOKENS`, and
+`server/scripts/benchmark_ollama.py`. See `docs/GPU_SERVER_SETUP.md`. `OLLAMA_MODEL`
+selects llama/gemma/qwen with no code change.
+
+**Sub-5 second reality:** 600 prompt + 400–800 output tokens needs roughly 100+
+tokens/s. L4/A10 class GPUs with `gemma3:4b` and `LLM_MAX_TOKENS=400` can approach
+sub-5; T4 will be ~8–15s; CPU-only 120GB RAM is ~20–40s. 10–12 requests/min is
+comfortable on L4/A10 with 2 parallel slots; 32B/72B are overkill and slow.
+
+**Hindi/English emergency keyword draft:** added `docs/EMERGENCY_KEYWORDS.md`
+(subsequently approved and activated on 2026-12-10 — see the newest entry).
+with candidate English/Devanagari/Hinglish phrases for clinician review. **It is not
+active and not loaded.** The engine now supports optional `keywords_hi` and
+`keywords_en_extra` lists in `emergency_rules.yaml`, so approved terms can be added
+without a code change. The active file was not given unapproved terms.
+
+**Recommendation:** 8 GB → `gemma3:4b` or `llama3.2:3b` natively; 16 GB → `gemma3:4b`/`llama3.1:8b`;
+for Hindi quality use `gemma3:4b` or `qwen2.5:7b`+ on a GPU. Do not run Docker Ollama on 8 GB.
+
+---
+
+## 2026-12-08 — Repo-Wide Adversarial Audit: Backend, Flutter, Build & Docs
+
+**Who:** AI session coordinating all tracks; five read-only subagents audited disjoint areas.
+
+**What was found and fixed:**
+- **WebSocket/DB:** the chat socket held one pooled DB connection for its entire lifetime (15 idle chats could stall the API). It now opens a short session for auth/participant checks, closes it, and uses per-message sessions; frame (16 KB), message (4 KB text / 1 KB path) and rate (10/10s) limits added; persistence failures roll back and send `message_not_saved`.
+- **Secrets/deploy:** `ENVIRONMENT=production` now rejects placeholder `JWT_SECRET`/`ADMIN_OPS_TOKEN`; optional `NOTIFY_HMAC_KEY` separates topic derivation from auth. Docker no longer auto-seeds verified shared-password doctors (`seed-doctors` is a `demo` profile), Postgres binds to `127.0.0.1`, password comes from env, `.dockerignore` excludes `.env`, and the API no longer hard-depends on Ollama health.
+- **Auth/API:** added `/api/auth/refresh`; access vs refresh token types are enforced; doctor phone is unique and registration catches `IntegrityError`; assessment POST requires a patient and doctor GET verifies `verification_status`; radius without coordinates is 422; `pool_pre_ping` added; persistence failure returns 503 (emergency still returns guidance, logs CRITICAL).
+- **Flutter safety/UX:** removed fabricated default vitals, fake voice transcripts, invented emergency signs/facility/phone, fake ABDM/FHIR/ABHA claims, fake home vitals/location, fake profile phone/verification, and “Draft saved”. Emergency screen initializes from the selected language and no longer hardcodes a hospital. Deep-link assessment loads by ID. Doctor call/email deep links declared in Android/iOS. Mock doctor role is reachable. Mock distance filter works. Pause no longer starts recording. Chat reconnect uses real backoff, dedupes, surfaces server errors, and releases the history spinner. Read-only is forced when the server closes the room. Doctor queue has mounted guards. Unverified doctor slots are filtered. Doctor card chat is single-flight.
+- **Core:** restore-vs-login race guarded by a session epoch; stale 401s no longer wipe a fresh token; 401s now attempt refresh-then-retry; rejected doctors get a distinct screen; a consumed assessment id is cleared so it can’t attach to a later unrelated consultation; doctor registration specialties match the fixed map and the server rejects unknown values; rejected WS messages remove the optimistic bubble; AI assessment has one overall deadline below the client timeout.
+- **Build/docs:** iOS speech/location usage strings, macOS network/audio entitlements, Flutter CI job, persona IDs, live-run flags, manual setup paths, demo seeding, ntfy/HMAC docs, timeout alignment, and Alembic status corrected. `server/tests/conftest.py` forces SQLite so `docker compose exec api pytest` can no longer wipe the live Postgres DB.
+
+**Verification (2026-12-08):**
+```
+pytest server/tests -q   → 96 passed
+flutter analyze          → No issues found!
+flutter test             → 19/19 passed
+UI copy audit            → ALL PERSON C MILESTONE 3 AUDITS PASSED
+git diff --check         → clean
+```
+
+**Gotchas for next session:**
+- `ENVIRONMENT=production` requires strong `JWT_SECRET` + a different strong `ADMIN_OPS_TOKEN`; `JWT_SECRET` defaults are dev-only.
+- Demo doctors are now opt-in: `docker compose --profile demo run --rm seed-doctors`. Existing rows are never re-verified by the seeder.
+- The doctor directory remains intentionally public (verified doctors only); Reference §11 documents this. Do not add patient data to it.
+- Alembic is still not scaffolded; tables are created by `init_db`. See `server/alembic/README.md` for the exact migration TODOs.
+- Remaining performance work: some async handlers still use sync SQLAlchemy, and consultation history is N+1.
+- Clinical sign-off and DPDP/telemedicine reviews remain external gating items.
+
+---
+
+## 2026-12-08 — Feature Batch 2: Server History, Chat Attachments, ntfy In-App Push & OSM Map
+
+**Who:** AI session authorised by the human to coordinate all tracks (A + B + C)
+
+**What was done:**
+- **Server-side consultation history (A):** added `GET /api/consultations` returning peer name/specialty, channel, status, timestamps, linked `symptom_report_id`, and risk level for both roles. Flutter history screen now loads this in live mode with loading/error/retry states; mock mode still uses local history.
+- **Chat attachments (A + C):**
+  - `POST /api/consultations/{id}/attachments` (multipart, participants only, closed-consultation rejection, `MAX_UPLOAD_MB` cap) stores images/voice/documents under `STORAGE_DIR/chat_attachments/<consultation_id>/`.
+  - `GET /api/consultations/{id}/attachments/{file_name}` streams them back to participants only; path traversal rejected.
+  - Flutter chat now has attach (photo/document/audio file) and mic-record voice notes (`flutter_sound`, 2-minute cap), uploads then sends the server `file_path` over the WebSocket. Voice notes play in-app; images open in a viewer; documents open via the OS.
+  - `WsIncomingMessage` now also accepts `document`; Reference §11 updated.
+- **ntfy in-app subscriptions (A + C):** `core/services/notification_service.dart` connects to `aarogyamp-patient-<id>` / `aarogyamp-doctor-<id>` over ntfy WebSocket and shows app-wide SnackBars. Configure with `--dart-define=NTFY_BASE_URL=http://<host>:8080`; reconnects every 5s on drop.
+- **Real OSM map (C + A):** replaced the placeholder `DoctorMapScreen` with `flutter_map` + `latlong2` OpenStreetMap tiles, verified-doctor markers, GPS recentre, and a profile sheet. `DoctorOut` now returns `latitude`/`longitude` (and the single-doctor endpoint does too). Removed unused `google_maps_flutter`; added `flutter_map`/`latlong2`.
+- **Permissions:** iOS `NSMicrophoneUsageDescription`, `NSPhotoLibraryUsageDescription`, `NSCameraUsageDescription` added.
+- **Docs:** Reference §2/§5/§11/§12/§15 (OSM, history, attachments, ntfy, `document` WS type, coordinates), README/Teacher guide live flags + feature list, Workplan post-CP3 list, this DEVLOG.
+
+- **Review hardening (from a read-only code review):**
+  - WS now rejects any non-text `content` that is not an existing file under `chat_attachments/<consultation_id>/`; the Flutter client also refuses untrusted prefixes.
+  - Attachment upload checks declared size first and streams in 1 MB chunks, aborting at the cap.
+  - Attachment downloads are forced to `application/octet-stream` + `Content-Disposition: attachment` (no stored-XSS via `.html`/`.svg`).
+  - Closed consultations open from History as a read-only transcript instead of hitting a rejected WebSocket.
+  - ntfy topics are now **HMAC-derived from `JWT_SECRET`** and fetched via `GET /api/notifications/topic`; no guessable `user_id` topics remain.
+  - Chat cache keys include the user id; logout purges all `chat_history_*` entries.
+  - Chat history spinner is always released on fetch failure; reconnect no longer duplicates event subscriptions; ChatService is per-screen (no shared singleton).
+  - 401 responses now clear in-memory auth as well as stored tokens; 401 redirects to login.
+  - Doctor model fails closed (`verification_status` missing → pending).
+  - Document attachments open via `open_filex` (Android FileProvider safe), not `file://` intents.
+  - Map recentre is guarded until `onMapReady`; recording uses `aacMP4` for `.m4a`; received messages are re-sorted; doctor-side chat no longer writes bogus patient consultation mappings.
+  - Removed the unused Respiratory Rate card (the frozen schema has no field for it).
+  - Doctor role now has a History entry point from the queue.
+
+**Verification (2026-12-08):**
+```
+pytest server/tests -q   → 90 passed (added WS path + notification topic tests)
+flutter analyze          → No issues found!
+flutter test             → 19/19 passed
+```
+
+**Gotchas for next session:**
+- `GET /api/consultations`, attachment upload/download, and `DoctorOut.latitude/longitude` are contract additions; Reference §11 is the source of truth.
+- OSM public tiles are fine for dev/demo but the operator should host tiles or use a paid OSM-compatible provider for production volume (OSM tile usage policy).
+- ntfy in-app alerts only work while the app is running; true background delivery is still future work.
+- Voice notes require microphone permission; the recorder is capped at 2 minutes and uploads only after stop.
+- `STORAGE_DIR` must be writable (Docker volume already mounts `./storage`).
+
+---
+
+## 2026-12-08 — Post-CP3 Correctness Pass: Live Loop, Auth Gates, Validation & Honest UI
+
+**Who:** AI session authorised by the human to coordinate all tracks (A + B + C)
+
+**Why:** The documented "full loop" only worked in mock mode. Assessments were never persisted, the app never linked an assessment to a consultation, doctor verification was hardcoded, invalid vitals were never checked, the doctor-card Chat button always used a mock consultation id, and the result screen's PDF/QR buttons were fake.
+
+**Backend (A + B):**
+- `routers/assessments.py` now requires auth, validates vitals at Stage 2 (400 on obviously-invalid values), persists `SymptomReport` + `Vitals` + `AIAssessment`, and implements `GET /api/assessments/{id}` (owning patient or linked doctor only).
+- No frozen field added: the same UUID is used for `SymptomReport.id` and `AIAssessment.id`, so the returned `assessment_id` doubles as `symptom_report_id`.
+- `services/vitals_validator.py` implemented with wide sanity bounds (NOT clinical thresholds; emergency rules untouched).
+- `PatientQueueItem` now carries `assessment_id`, `symptom_report_id`, `possible_conditions`, `recommended_specialty`, `recommendation_text`, `ai_status`; `GET /api/doctor/queue` populates them.
+- `require_doctor` now rejects unverified/rejected doctors; they can still log in to see the pending screen but cannot reach the queue/close endpoints.
+- `/health` version fixed to `0.3.0`; duplicate `LLM_TIMEOUT_SECONDS` removed from `config.py`.
+
+**Flutter (C):**
+- Assessment submission persists `lastSymptomReportId` (SharedPreferences), and consultations send it as `symptom_report_id`; doctor detail now renders the linked AI card + mandatory disclaimer.
+- Real `GET /api/auth/me` on login/session restore: name, phone and doctor `verification_status` come from the server; guest access is mock-only; pending screen can re-check verification.
+- Shared `startDoctorChat()` helper used by both doctor cards and profile → live chats always create/reuse a real consultation; unauthenticated users are sent to login.
+- Vitals screen: client-side sanity validation, optional age + symptom-duration fields, age sent to the API.
+- Chat: optimistic-vs-server message dedupe, offset-less server timestamps treated as UTC, `consultation_closed` WS control frame handled without reconnect loops.
+- Doctor detail has a "Mark Consultation Resolved" action; fake PDF/QR replaced with a working "Copy Summary" (clipboard, includes disclaimer).
+- Doctor directory: manual city fallback when GPS is denied, added missing specialties, uses `GET /api/doctors/{id}`.
+- Tests: added queue AI-field parsing test.
+
+**Docs:** Reference §8/§11 (persistence, ID contract, `/me`, single doctor, queue fields, close), Workplan post-CP3 section, README live-run command + seeded password, Teacher demo guide (explicit live flags, English emergency phrase, Copy Summary), provider decision doc (local Ollama data handling).
+
+**Verification (2026-12-08):**
+```
+pytest server/tests -q        → 86 passed (was 80; +3 integration links, +3 persistence/validation)
+flutter analyze               → No issues found!
+flutter test                  → 17/17 passed (was 16; +AI queue fields)
+```
+
+**Gotchas for next session:**
+- `POST /api/assessments` now requires a JWT. Any script/client posting anonymously must authenticate.
+- The shared-UUID convention is intentional. If you ever add an explicit `symptom_report_id` to the response, update Reference §8/§11 first.
+- `PatientQueueItem` gained optional fields (contract addition, documented). Keep Dart/Pydantic in sync.
+- Unverified doctors now get `403` from `/api/doctor/queue` and `/close`; tests must verify synthetic doctors before exercising those endpoints.
+- Still deferred/feature-sized: voice/image chat uploads, ntfy client subscription, real map tiles, clinician sign-off on `emergency_rules.yaml`, DPDP/telemedicine legal review.
+
+---
+
+## 2026-12-08 — Full-Repo Orientation & Reality Check (Read-Only)
+
+**Who:** AI orientation session (no code changes)
+
+> **Status update:** the issues listed below (persistence, linking, auth gates, validation, fake PDF/QR, docs drift) were fixed in the *Post-CP3 Correctness Pass* entry above. This entry is retained as the original audit record.
+
+**What was done:**
+- Read `AAROGYAMP-REFERENCE.md`, `AAROGYAMP-WORKPLAN.md`, `AGENTS.md`, `README.md`, `DEVLOG.md`, `TEACHER_DEMO_GUIDE.md`, `docs/demo-script.md`, and all backend/FastAPI + Flutter source files.
+- Mapped the implemented architecture: Flutter app (Riverpod + go_router + Dio + WebSocket) → FastAPI (JWT, SQLAlchemy, assessments, doctors, consultations, WS chat, admin ops token) → PostgreSQL/SQLite + Ollama (OpenAI-compatible) + ntfy.
+- Ran the verification commands to establish the real baseline.
+
+**Verification baseline (2026-12-08):**
+```
+PYTHONPATH=server:. DATABASE_URL=sqlite:///<tmp> .venv/bin/python -m pytest server/tests -q
+80 passed (99 warnings)
+cd app && flutter analyze
+No issues found!
+cd app && flutter test
+16/16 All tests passed!
+```
+
+**Important findings / gotchas for next session:**
+1. **Assessment persistence is NOT wired.** `server/app/routers/assessments.py` never writes `SymptomReport`/`Vitals`/`AIAssessment`; `GET /api/assessments/{id}` returns 501. The patient's `assessment_id` is a throwaway UUID.
+2. **Assessment → consultation link is dead in the app.** `AuthNotifier.setLastSymptomReportId()` is never called anywhere in `app/lib`, so `POST /api/consultations` always sends `symptom_report_id: null`. Consequence: `GET /api/doctor/queue` returns "General consultation" with `risk_level=null`, no vitals, and `PatientDetailScreen` shows no AI card. The documented "doctor sees AI assessment" loop is only true in mock mode.
+3. **Direct "Chat" button on doctor cards is mock-only.** `doctor_list_screen.dart` ~L907 always uses `mock-consult-<doctorId>` with no `USE_MOCKS` branch. In live mode this produces WS 1008 / HTTP 404. Only the doctor *profile* screen creates a real consultation.
+4. **Live-mode auth gaps.** `AuthService` hardcodes `isDoctorVerified: true` on login/session restore (no `/api/auth/me` call), so unverified doctors reach the queue; server-side `require_doctor` also does not check verification. "Continue as Guest" creates a fake token (`guest_token`) even in live mode → all API calls 401.
+5. **`vitals_validator.py` is still `raise NotImplementedError`** and is never called, so the invalid-vitals persona is not actually stopped at Stage 2. The app's vitals form has no field validators (defaults prefilled) and does not send `age` or `duration_text`.
+6. **Chat has known live bugs:** optimistic local message (`msg-<timestamp>`) and server echo (UUID) are not deduped → duplicate bubbles; `voice_message_widget.dart` is a `Placeholder` stub; chat UI only sends text despite voice/image support in the WS schema; no ntfy subscription anywhere in `app/lib` (server pushes, client never listens).
+7. **UI claims that are not implemented:** "Save PDF" only sets a flag and shows a snackbar, and the QR modal is a static icon — no PDF file or QR payload.
+8. **`flutter run` defaults to mock mode.** `USE_MOCKS` defaults to `true` in `main.dart` and every service; README/teacher guide "live" instructions omit `--dart-define=USE_MOCKS=false`.
+9. **Docs vs code drift:** `ai_symptom_engine.py` docstring says Groq while runtime config defaults to Ollama; `config.py` declares `LLM_TIMEOUT_SECONDS` twice; `health` reports `0.2.0` while FastAPI metadata says `0.3.0`; `doctor_service.dart` comments say no single-doctor endpoint exists though `GET /api/doctors/{id}` is implemented.
+10. **Compliance flags unchanged:** `emergency_rules.yaml` still holds developer test thresholds/keywords without recorded clinical sign-off; emergency screen hardcodes facility/phone details; DPDP/telemedicine reviews remain open per Reference §18.
+
+---
+
 ## 2026-10-27 — Voice-to-Text: Root Cause Diagnosis & Real Speech-to-Text Integration with Hindi & English Support
 
 **Who:** Person C (Mobile UI & Integration)

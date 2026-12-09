@@ -24,6 +24,12 @@ if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
 from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.auth import get_current_user
+from app.database import Base, get_db
 from app.routers import assessments
 from app.schemas import LLMAssessmentOutput, PossibleCondition
 from app.services import ai_symptom_engine, emergency_rule_engine
@@ -54,7 +60,37 @@ def personas():
 
 @pytest.fixture
 def client():
-    return TestClient(assessment_app)
+    """Isolated in-memory DB + authenticated fake patient for router tests."""
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def override_current_user():
+        return {
+            "user_id": "test-patient-001",
+            "role": "patient",
+            "name": "Test Patient",
+            "phone": "+91-9000000000",
+            "user": None,
+        }
+
+    assessment_app.dependency_overrides[get_db] = override_get_db
+    assessment_app.dependency_overrides[get_current_user] = override_current_user
+    try:
+        yield TestClient(assessment_app)
+    finally:
+        assessment_app.dependency_overrides.clear()
 
 
 # ── 1. Emergency CI Regression for Every Persona ─────────────
@@ -291,3 +327,152 @@ def test_ai_telemetry_metrics_tracking():
     ai_symptom_engine.reset_ai_metrics()
     cleared = ai_symptom_engine.get_ai_metrics()
     assert cleared["total_requests"] == 0
+
+
+# ── 6. Persistence & retrieval ────────────────────────────────
+
+def _moderate_payload(personas):
+    persona = personas["persona_moderate"]
+    return {
+        "raw_text": persona["raw_text"],
+        "input_mode": persona["input_mode"],
+        "duration_text": persona.get("duration_text"),
+        "vitals": persona.get("vitals"),
+    }
+
+
+def _mock_ai_output():
+    return LLMAssessmentOutput(
+        risk_level="MODERATE",
+        confidence="medium",
+        possible_conditions=[
+            PossibleCondition(name="Viral/febrile illness", likelihood="high"),
+        ],
+        supporting_symptoms=["fever"],
+        recommended_specialty="General Physician",
+        recommendation_text="Consult a general physician for evaluation.",
+        disclaimer="This is an AI-generated possible-conditions read, not a medical diagnosis.",
+    )
+
+
+def test_assessment_is_persisted_and_readable(client, personas):
+    """POST persists the assessment; the same ID works for GET."""
+    with patch(
+        "app.services.ai_symptom_engine.analyze",
+        return_value=(_mock_ai_output(), "ok"),
+    ):
+        post = client.post("/api/assessments", json=_moderate_payload(personas))
+    assert post.status_code == 200
+    assessment_id = post.json()["assessment_id"]
+
+    get = client.get(f"/api/assessments/{assessment_id}")
+    assert get.status_code == 200
+    body = get.json()
+    assert body["assessment_id"] == assessment_id
+    assert body["risk_level"] == "MODERATE"
+    assert body["possible_conditions"][0]["name"] == "Viral/febrile illness"
+    assert body["ai_status"] == "ok"
+
+
+def test_emergency_assessment_is_persisted(client, personas):
+    """Emergency short-circuit is persisted with triggers and skipped AI status."""
+    persona = personas["persona_emergency_vitals"]
+    payload = {
+        "raw_text": persona["raw_text"],
+        "input_mode": persona["input_mode"],
+        "duration_text": persona.get("duration_text"),
+        "vitals": persona.get("vitals"),
+    }
+    with patch("app.services.ai_symptom_engine.analyze") as mock_analyze:
+        post = client.post("/api/assessments", json=payload)
+        mock_analyze.assert_not_called()
+    assert post.status_code == 200
+    assessment_id = post.json()["assessment_id"]
+
+    get = client.get(f"/api/assessments/{assessment_id}")
+    assert get.status_code == 200
+    body = get.json()
+    assert body["is_emergency"] is True
+    assert body["risk_level"] == "EMERGENCY"
+    assert body["ai_status"] == "skipped"
+    assert len(body["emergency_triggers"]) > 0
+
+
+def test_obviously_invalid_vitals_are_rejected(client, personas):
+    """Stage 2 sanity validation returns 400 before the pipeline runs."""
+    persona = personas["persona_invalid_vitals"]
+    payload = {
+        "raw_text": persona["raw_text"],
+        "input_mode": persona["input_mode"],
+        "vitals": persona.get("vitals"),
+    }
+    resp = client.post("/api/assessments", json=payload)
+    assert resp.status_code == 400
+    assert "vitals look invalid" in resp.json()["detail"]
+
+
+# ── 7. LLM parsing / retry (no network) ──────────────────────
+
+def test_strip_markdown_fences_and_parse():
+    raw = """```json
+    {
+      "risk_level": "MODERATE",
+      "confidence": "medium",
+      "possible_conditions": [{"name": "Viral illness", "likelihood": "high"}],
+      "supporting_symptoms": ["fever"],
+      "recommended_specialty": "General Physician",
+      "recommendation_text": "Consult a doctor.",
+      "disclaimer": "This is an AI-generated possible-conditions read, not a medical diagnosis."
+    }
+    ```"""
+    parsed = ai_symptom_engine._parse_and_validate(raw)
+    assert parsed is not None
+    assert parsed.risk_level == "MODERATE"
+
+
+@pytest.mark.asyncio
+async def test_analyze_parses_fenced_json(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-key")
+    monkeypatch.setattr(
+        ai_symptom_engine,
+        "_call_llm",
+        AsyncMock(return_value=(
+            '```json\n{"risk_level":"LOW","confidence":"high",'
+            '"possible_conditions":[{"name":"Mild cold","likelihood":"high"}],'
+            '"supporting_symptoms":["runny nose"],'
+            '"recommended_specialty":"General Physician",'
+            '"recommendation_text":"Rest and monitor.",'
+            '"disclaimer":"This is an AI-generated possible-conditions read, not a medical diagnosis."}\n```'
+        )),
+    )
+    ai_symptom_engine.reset_ai_metrics()
+    result, status = await ai_symptom_engine.analyze(
+        raw_text="Mild runny nose",
+        duration_text="1 day",
+    )
+    assert status == "ok"
+    assert result is not None
+    assert result.risk_level == "LOW"
+    assert ai_symptom_engine.get_ai_metrics()["successful_analyses"] == 1
+
+
+@pytest.mark.asyncio
+async def test_analyze_retries_once_then_degrades(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LLM_API_KEY", "test-key")
+    monkeypatch.setattr(
+        ai_symptom_engine,
+        "_call_llm",
+        AsyncMock(side_effect=["not json", "still not json"]),
+    )
+    ai_symptom_engine.reset_ai_metrics()
+    result, status = await ai_symptom_engine.analyze(
+        raw_text="Fever",
+        duration_text="2 days",
+    )
+    assert result is None
+    assert status == "unavailable"
+    assert ai_symptom_engine.get_ai_metrics()["unavailable_analyses"] == 1

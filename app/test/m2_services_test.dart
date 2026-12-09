@@ -16,7 +16,7 @@ void main() {
         'symptom_summary': 'Severe headache and nausea',
         'risk_level': 'HIGH',
         'is_emergency': false,
-        'started_at': DateTime.now().subtract(const Duration(minutes: 15)).toIso8601String(),
+        'started_at': DateTime.now().toUtc().subtract(const Duration(minutes: 15)).toIso8601String(),
       };
 
       final item = PatientQueueItem.fromJson(json);
@@ -37,7 +37,7 @@ void main() {
         'symptom_summary': 'General consultation',
         'risk_level': null,
         'is_emergency': true,
-        'started_at': DateTime.now().subtract(const Duration(hours: 2)).toIso8601String(),
+        'started_at': DateTime.now().toUtc().subtract(const Duration(hours: 2)).toIso8601String(),
       };
 
       final item = PatientQueueItem.fromJson(json);
@@ -55,7 +55,7 @@ void main() {
         'symptom_summary': 'High fever and cough',
         'risk_level': 'MODERATE',
         'is_emergency': false,
-        'started_at': DateTime.now().toIso8601String(),
+        'started_at': DateTime.now().toUtc().toIso8601String(),
         'vitals': {
           'temperature_f': 101.4,
           'heart_rate_bpm': 92,
@@ -77,6 +77,36 @@ void main() {
         item.vitals!.summaryText,
         'Temp: 101.4°F · HR: 92 bpm · BP: 120/80 mmHg · SpO₂: 98%',
       );
+    });
+
+    test('parses linked AI assessment fields', () {
+      final json = {
+        'consultation_id': 'c-104',
+        'patient_name': 'Meera Bai',
+        'symptom_summary': 'High fever and cough',
+        'risk_level': 'MODERATE',
+        'is_emergency': false,
+        'started_at': DateTime.now().toUtc().toIso8601String(),
+        'assessment_id': 'a-999',
+        'symptom_report_id': 'a-999',
+        'ai_status': 'ok',
+        'recommended_specialty': 'General Physician',
+        'recommendation_text': 'Consult a physician.',
+        'possible_conditions': [
+          {'name': 'Viral/febrile illness', 'likelihood': 'high'},
+        ],
+      };
+
+      final item = PatientQueueItem.fromJson(json);
+
+      expect(item.assessmentId, 'a-999');
+      expect(item.symptomReportId, 'a-999');
+      expect(item.aiStatus, 'ok');
+      expect(item.recommendedSpecialty, 'General Physician');
+      expect(item.recommendationText, 'Consult a physician.');
+      expect(item.possibleConditions, hasLength(1));
+      expect(item.possibleConditions!.first.name, 'Viral/febrile illness');
+      expect(item.possibleConditions!.first.likelihood, 'high');
     });
   });
 
@@ -200,6 +230,41 @@ void main() {
       expect(msgs.length, 1);
       expect(msgs.first.text, 'Hi');
       expect(msgs.first.isPatient, true);
+    });
+  });
+
+  group('ConsultationSummary / attachment models', () {
+    test('parses server history and maps to the legacy card shape', () {
+      final summary = ConsultationSummary.fromJson({
+        'consultation_id': 'c-900',
+        'role': 'patient',
+        'peer_name': 'Dr. A Sharma',
+        'peer_specialty': 'General Physician',
+        'channel': 'chat',
+        'status': 'open',
+        'started_at': '2026-12-08T10:30:00',
+        'ended_at': null,
+        'symptom_report_id': 'a-900',
+        'risk_level': 'MODERATE',
+      });
+
+      expect(summary.peerName, 'Dr. A Sharma');
+      expect(summary.startedAt.isUtc, true);
+      final legacy = summary.toLegacyMap();
+      expect(legacy['consultationId'], 'c-900');
+      expect(legacy['doctorName'], 'Dr. A Sharma');
+      expect(legacy['isDoctor'], true);
+      expect(legacy['riskLevel'], 'MODERATE');
+    });
+
+    test('parses attachment upload response fields', () {
+      final upload = AttachmentUpload.fromJson({
+        'file_path': 'chat_attachments/c-1/uuid_photo.png',
+        'file_name': 'photo.png',
+        'message_type': 'image',
+      });
+      expect(upload.filePath, contains('photo.png'));
+      expect(upload.messageType, 'image');
     });
   });
 }

@@ -82,7 +82,7 @@ class DoctorAdminListResponse(BaseModel):
 # ── Endpoints ──────────────────────────────────────────────────────────────────
 
 @router.post("/doctors/{doctor_id}/verify", response_model=VerifyDoctorResponse)
-async def verify_doctor(
+def verify_doctor(
     doctor_id: str,
     x_admin_ops_token: str = Header(..., description="Internal ops authorization token"),
     db: Session = Depends(get_db),
@@ -117,7 +117,7 @@ async def verify_doctor(
 
 
 @router.post("/doctors/{doctor_id}/reject", response_model=RejectDoctorResponse)
-async def reject_doctor(
+def reject_doctor(
     doctor_id: str,
     body: RejectDoctorRequest = RejectDoctorRequest(),
     x_admin_ops_token: str = Header(..., description="Internal ops authorization token"),
@@ -149,7 +149,7 @@ async def reject_doctor(
 
 
 @router.post("/doctors/{doctor_id}/reset", response_model=VerifyDoctorResponse)
-async def reset_doctor_status(
+def reset_doctor_status(
     doctor_id: str,
     x_admin_ops_token: str = Header(..., description="Internal ops authorization token"),
     db: Session = Depends(get_db),
@@ -176,7 +176,7 @@ async def reset_doctor_status(
 
 
 @router.get("/doctors/pending", response_model=DoctorAdminListResponse)
-async def list_pending_doctors(
+def list_pending_doctors(
     x_admin_ops_token: str = Header(..., description="Internal ops authorization token"),
     db: Session = Depends(get_db),
 ):
@@ -207,7 +207,7 @@ async def list_pending_doctors(
 
 
 @router.get("/doctors", response_model=DoctorAdminListResponse)
-async def list_all_doctors(
+def list_all_doctors(
     x_admin_ops_token: str = Header(..., description="Internal ops authorization token"),
     verification_status: Optional[Literal["pending", "verified", "rejected"]] = Query(
         None, description="Filter by verification status. Omit for all."

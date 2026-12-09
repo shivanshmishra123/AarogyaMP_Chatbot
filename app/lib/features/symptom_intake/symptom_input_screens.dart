@@ -213,19 +213,17 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
 
     final isHi = ref.read(isHindiProvider);
     final ready = await _initSpeech();
+    if (!mounted) return;
 
     if (!ready) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(isHi
-                ? 'आवाज़ पहचान सेवा उपलब्ध नहीं है, डेमो मोड चालू किया जा रहा है'
-                : 'Speech recognition unavailable on device, running demo voice input'),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-      _startDemoSimulation();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isHi
+              ? 'आवाज़ पहचान उपलब्ध नहीं है। कृपया अपने लक्षण लिखें।'
+              : 'Speech recognition is unavailable. Please type your symptoms.'),
+          duration: const Duration(seconds: 4),
+        ),
+      );
       return;
     }
 
@@ -286,57 +284,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
       _pulseController.stop();
       _pulseController.reset();
     }
-  }
-
-  void _startDemoSimulation() {
-    _baseTranscript = _controller.text.trim();
-    setState(() {
-      _isListening = true;
-      _isPaused = false;
-    });
-    _pulseController.repeat(reverse: true);
-
-    final isHi = ref.read(isHindiProvider);
-    int step = 0;
-    final phrases = isHi
-        ? [
-            'मुझे कल रात से...',
-            'मुझे कल रात से तेज़ सिरदर्द और सूखी खांसी...',
-            'मुझे कल रात से तेज़ सिरदर्द और सूखी खांसी हो रही है, साथ ही हल्का बुखार महसूस हो रहा है।',
-          ]
-        : [
-            'I have been having...',
-            'I have been having severe headache and dry cough...',
-            'I have been having severe headache and dry cough since yesterday with mild fever.',
-          ];
-
-    _streamTimer = Timer.periodic(const Duration(milliseconds: 700), (timer) {
-      if (!mounted || !_isListening) {
-        timer.cancel();
-        return;
-      }
-      if (step < phrases.length) {
-        final p = phrases[step];
-        final combined = _baseTranscript.isNotEmpty ? '$_baseTranscript $p' : p;
-        setState(() {
-          _controller.text = combined;
-          _controller.selection = TextSelection.fromPosition(
-            TextPosition(offset: combined.length),
-          );
-          _updateTransliteration(combined);
-          _syncSymptoms(combined);
-        });
-        step++;
-      } else {
-        timer.cancel();
-        _baseTranscript = _controller.text.trim();
-        setState(() {
-          _isListening = false;
-        });
-        _pulseController.stop();
-        _pulseController.reset();
-      }
-    });
   }
 
   void _addQuickSymptom(String symptom) {
@@ -726,18 +673,18 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: () async {
-                    HapticFeedback.lightImpact();
-                    if (_isListening) {
-                      await _stopListening();
-                      setState(() => _isPaused = true);
-                    } else if (_isPaused) {
-                      setState(() => _isPaused = false);
-                      await _toggleListening();
-                    } else {
-                      await _toggleListening();
-                    }
-                  },
+                  onPressed: (!_isListening && !_isPaused)
+                      ? null
+                      : () async {
+                          HapticFeedback.lightImpact();
+                          if (_isListening) {
+                            await _stopListening();
+                            setState(() => _isPaused = true);
+                          } else if (_isPaused) {
+                            setState(() => _isPaused = false);
+                            await _toggleListening();
+                          }
+                        },
                   icon: Icon(_isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 18),
                   label: Text(_isPaused ? (isHindi ? 'जारी रखें' : 'Resume') : (isHindi ? 'रोकें' : 'Pause'), style: const TextStyle(fontSize: 11)),
                   style: OutlinedButton.styleFrom(
@@ -827,10 +774,10 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
               ),
               Row(
                 children: [
-                  const Icon(Icons.cloud_done_rounded, color: AppColors.tertiary, size: 14),
+                  const Icon(Icons.fact_check_outlined, color: AppColors.tertiary, size: 14),
                   const SizedBox(width: 4),
                   Text(
-                    isHindi ? 'ड्राफ्ट सहेजा गया' : 'Draft saved',
+                    isHindi ? 'आगे बढ़ने से पहले जाँचें' : 'Review before continuing',
                     style: const TextStyle(
                       fontFamily: 'NotoSans',
                       fontSize: 11,

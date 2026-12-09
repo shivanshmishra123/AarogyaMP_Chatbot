@@ -29,7 +29,11 @@ from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db, init_db
 from app.routers import admin, auth, consultations, doctors
-from app.services.notifications import register_doctor_token, register_patient_token
+from app.services.notifications import (
+    register_doctor_token,
+    register_patient_token,
+    topic_for,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +63,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS.split(",") if settings.CORS_ORIGINS != "*" else ["*"],
-    allow_credentials=True,
+    allow_credentials=settings.CORS_ORIGINS != "*",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -148,7 +152,27 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 # ── Health check ───────────────────────────────────────────────────────────────
 @app.get("/health", tags=["Health"])
 async def health():
-    return {"status": "ok", "version": "0.2.0"}
+    return {"status": "ok", "version": "0.3.0"}
+
+
+# ── ntfy topic (per-user, secret-derived) ──────────────────────────────────────
+class NotificationTopicResponse(BaseModel):
+    topic: str
+
+
+@app.get(
+    "/api/notifications/topic",
+    response_model=NotificationTopicResponse,
+    tags=["Notifications"],
+)
+async def get_notification_topic(current_user: dict = Depends(get_current_user)):
+    """
+    Return the caller's unguessable ntfy topic. The app subscribes to this
+    topic over WebSocket; the server publishes to the same derived topic.
+    """
+    return NotificationTopicResponse(
+        topic=topic_for(current_user["role"], current_user["user_id"])
+    )
 
 
 # ── Device token registration (M2 — FCM push) ──────────────────────────────────

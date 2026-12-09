@@ -21,7 +21,8 @@ class AuthState {
   final String? name;
   final String? phone;
   final String? accessToken;         // JWT access token — needed for WS auth
-  final bool isDoctorVerified;       // for routing; see AuthService notes on M3 TODO
+  final bool isDoctorVerified;       // for routing; sourced from /api/auth/me
+  final String? verificationStatus;  // pending | verified | rejected (doctor)
   final String? lastSymptomReportId; // latest assessment / symptom report id
   final String? lastConsultationId;  // latest active consultation id
   final String? lastConsultationDoctorName;
@@ -35,11 +36,14 @@ class AuthState {
     this.phone,
     this.accessToken,
     this.isDoctorVerified = false,
+    this.verificationStatus,
     this.lastSymptomReportId,
     this.lastConsultationId,
     this.lastConsultationDoctorName,
     this.consultations = const [],
   });
+
+  static const Object _unset = Object();
 
   AuthState copyWith({
     bool? isAuthenticated,
@@ -49,7 +53,8 @@ class AuthState {
     String? phone,
     String? accessToken,
     bool? isDoctorVerified,
-    String? lastSymptomReportId,
+    Object? verificationStatus = _unset,
+    Object? lastSymptomReportId = _unset,
     String? lastConsultationId,
     String? lastConsultationDoctorName,
     List<Map<String, dynamic>>? consultations,
@@ -62,9 +67,15 @@ class AuthState {
       phone: phone ?? this.phone,
       accessToken: accessToken ?? this.accessToken,
       isDoctorVerified: isDoctorVerified ?? this.isDoctorVerified,
-      lastSymptomReportId: lastSymptomReportId ?? this.lastSymptomReportId,
+      verificationStatus: identical(verificationStatus, _unset)
+          ? this.verificationStatus
+          : verificationStatus as String?,
+      lastSymptomReportId: identical(lastSymptomReportId, _unset)
+          ? this.lastSymptomReportId
+          : lastSymptomReportId as String?,
       lastConsultationId: lastConsultationId ?? this.lastConsultationId,
-      lastConsultationDoctorName: lastConsultationDoctorName ?? this.lastConsultationDoctorName,
+      lastConsultationDoctorName:
+          lastConsultationDoctorName ?? this.lastConsultationDoctorName,
       consultations: consultations ?? this.consultations,
     );
   }
@@ -73,11 +84,15 @@ class AuthState {
 class AuthNotifier extends StateNotifier<AuthState> {
   final SharedPreferences? _prefs; // null in mock mode
   AuthService? _authService;       // null in mock mode
+  int _sessionEpoch = 0;
 
   static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
 
   AuthNotifier(this._prefs) : super(const AuthState()) {
     if (_prefs != null) {
+      AuthInterceptor.onUnauthorized = () {
+        state = const AuthState();
+      };
       if (!_useMocks) {
         _tryRestoreSession();
       }
@@ -109,15 +124,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
       // Build a bare Dio (no auth interceptor yet) just for auth calls.
       // The regular dioProvider has the interceptor; this avoids chicken-and-egg.
       final dio = buildBareDio();
-      _authService = AuthService(dio, _prefs!);
+      _authService = AuthService(dio, _prefs);
     }
   }
 
   /// On app start: restore session from SharedPreferences without a network call.
   Future<void> _tryRestoreSession() async {
+    final epoch = _sessionEpoch;
     _initService();
     final restored = await _authService!.tryRestoreSession();
-    if (restored != null) {
+    if (restored != null && epoch == _sessionEpoch && !state.isAuthenticated) {
       state = restored;
     }
   }
@@ -135,6 +151,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       phone: '+91 98765 43210',
       accessToken: 'mock-token-not-real',
       isDoctorVerified: role == UserRole.doctor,
+      verificationStatus: role == UserRole.doctor ? 'verified' : null,
     );
   }
 
@@ -151,6 +168,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       phone: '+91 98765 00000',
       accessToken: 'mock-token-not-real',
       isDoctorVerified: false, // doctors always start unverified
+      verificationStatus: role == UserRole.doctor ? 'pending' : null,
     );
   }
 
@@ -162,6 +180,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String password,
     UserRole? hintRole, // ignored in live mode; used only in mock for role selection
   }) async {
+    _sessionEpoch++;
     if (_useMocks) {
       await _mockLogin(role: hintRole ?? UserRole.patient);
       return;
@@ -171,8 +190,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = newState;
   }
 
-  /// Instant guest session for quick evaluation without credentials
+  /// Instant guest session for quick evaluation without credentials.
+  /// Mock-only: the backend has no anonymous patient identity, so a fake token
+  /// would 401 on every live API call.
   void loginAsGuest() {
+    if (!_useMocks) return;
     state = const AuthState(
       isAuthenticated: true,
       role: UserRole.patient,
@@ -193,6 +215,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? specialty,
     String? qualification,
   }) async {
+    _sessionEpoch++;
     if (_useMocks) {
       await _mockRegister(name: name, role: role);
       return;
@@ -211,6 +234,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   void setLastSymptomReportId(String? id) {
     state = state.copyWith(lastSymptomReportId: id);
+    if (_prefs != null) {
+      _initService();
+      _authService?.saveLastSymptomReportId(id);
+    }
   }
 
   void setLastConsultation({
@@ -301,7 +328,33 @@ class AuthNotifier extends StateNotifier<AuthState> {
     return [];
   }
 
+  /// Re-fetch `/api/auth/me` and update state (used by the pending-verification
+  /// screen so a newly approved doctor does not have to log out/in).
+  Future<void> refreshProfile() async {
+    if (_useMocks || _prefs == null) return;
+    final epoch = _sessionEpoch;
+    _initService();
+    final refreshed = await _authService!.tryRestoreSession();
+    if (refreshed != null && epoch == _sessionEpoch && state.isAuthenticated) {
+      state = refreshed.copyWith(consultations: state.consultations);
+    }
+  }
+
+  /// Remove a closed consultation from local history/cache so the next contact
+  /// with that doctor creates a fresh thread.
+  void removeConsultation(String consultationId) {
+    final updated = state.consultations
+        .where((entry) => entry['consultationId'] != consultationId)
+        .toList();
+    state = state.copyWith(consultations: updated);
+    if (_prefs != null) {
+      _initService();
+      _authService?.removeConsultationByConsultationId(consultationId);
+    }
+  }
+
   Future<void> logout() async {
+    _sessionEpoch++;
     if (_prefs != null) {
       _initService();
       await _authService!.clearSession();

@@ -12,25 +12,32 @@
 
 **Provider:** Ollama (self-hosted in Docker)  
 **Endpoint:** `http://ollama:11434/v1` (OpenAI-compatible — zero code changes)  
-**Model:** `llama3.1:8b` (default, ~4.7 GB; overrides available up to 70B) — see `docs/LOCAL_AI_SETUP.md`  
+**Model:** `llama3.2:3b` (default for 8 GB machines, ~2.0 GB; use `llama3.1:8b` on 16 GB+, up to 70B on servers) — see `docs/LOCAL_AI_SETUP.md`
 **Decision date updated:** 2026-10-22  
 **Decision maker:** Person C (infra migration)
 
 ---
 
-## Why Groq
+## Provider comparison (why we ended on local Ollama)
 
-| Criterion | Groq | Alternative: Local Ollama |
+| Criterion | Groq (early dev) | Local Ollama (current default) |
 |---|---|---|
-| **Latency** | ~2–5s for full assessment (well under the 10s target in Reference §8) | Variable; depends on host GPU. Can exceed 10s on consumer hardware. |
-| **JSON reliability** | Excellent — consistently returns valid §9 schema JSON on first attempt | Model-dependent; smaller open models often need 2+ retries for valid JSON |
-| **Setup complexity** | API key only — zero infrastructure to manage | Requires a GPU-capable host, model download, Ollama daemon |
-| **Cost** | Free tier sufficient for development + early pilot; paid tier for scale | Free at runtime, but GPU hardware cost |
-| **Model quality** | 120B parameter model produces consistently actionable, well-hedged triage output | Smaller open models (8B-13B) struggle with nuanced clinical framing |
+| **Latency** | ~2–5s for full assessment | Variable; 2–5s for 8B on a 16GB machine, longer on CPU-only 70B |
+| **JSON reliability** | Excellent — usually valid §9 JSON on first attempt | Model-dependent; 8B models may need the retry path |
+| **Setup complexity** | API key only | Model download + Ollama daemon (handled by Docker Compose) |
+| **Cost** | Free tier, then paid | Free at runtime; hardware cost |
+| **Data handling** | Symptom text leaves infrastructure | **No health data leaves the operator's infrastructure** |
+
+The project moved to local Ollama because the deployment target is an institutional
+operator with a data-handling requirement (Reference §18). Groq remains a config-only
+fallback if the host cannot run a model.
 
 ### Why not OpenAI directly?
 
-OpenAI's `gpt-4o-mini` would also work (same OpenAI-compatible interface), but Groq's free tier made it the practical choice for development. The architecture supports switching with a single config change (`LLM_BASE_URL` + `LLM_MODEL` in `server/.env`), so migrating to OpenAI, OpenRouter, or a local model requires zero code changes.
+OpenAI's `gpt-4o-mini` would work (same OpenAI-compatible interface), but it sends
+health data to a third party. The architecture supports switching with a single config
+change (`LLM_BASE_URL` + `LLM_MODEL` + `LLM_API_KEY`), so this stays a deployment
+decision, not a code fork.
 
 ---
 
@@ -38,30 +45,33 @@ OpenAI's `gpt-4o-mini` would also work (same OpenAI-compatible interface), but G
 
 ### What data leaves our infrastructure
 
-When a non-emergency assessment runs, the following is sent to Groq's API:
+When a non-emergency assessment runs, the following is sent to the configured LLM
+endpoint:
 
 1. **Patient's self-reported symptom text** (free-text, in the patient's own words)
 2. **Symptom duration** (e.g., "2 days")
 3. **Vital signs** (temperature, heart rate, BP, SpO₂, age)
 
-This is **sensitive personal health data** under India's Digital Personal Data Protection Act, 2023 (DPDP Act).
+With the **default self-hosted Ollama deployment**, this data stays on the operator's
+infrastructure. If an operator explicitly configures Groq/OpenAI, this becomes sensitive
+personal health data leaving the infrastructure under India's DPDP Act, 2023.
 
 ### Mitigations in place
 
 | Risk | Mitigation |
 |---|---|
-| **Data leaves infrastructure** | Acknowledged and accepted for development/pilot phase. For production, this requires explicit patient consent disclosure (see §18). |
+| **Data leaves infrastructure** | Default path is local Ollama; no external API key is required. A hosted provider is an explicit operator choice and needs consent disclosure (Reference §18). |
 | **No PII sent** | The prompt contains only symptoms, duration, and vitals — no patient name, phone, email, or ID is ever sent to the LLM. |
-| **Groq data retention** | Groq's API does not train on user data by default. Verify current data retention policy before production launch. |
+| **Hosted-provider retention** | If Groq/OpenAI is configured, verify its retention/training policy before production launch. |
 | **Fallback if unavailable** | `ai_status="unavailable"` path is fully implemented and tested — the app degrades gracefully to a rule-based MODERATE risk assessment with "consult a doctor" guidance. |
 | **Emergency path never touches LLM** | The deterministic rule engine short-circuits emergencies before the LLM is called. Patient safety does not depend on the LLM being available or correct. |
 
 ### Before production launch (gating items)
 
-- [ ] Obtain explicit patient consent for sending symptom data to a third-party AI provider (DPDP Act compliance)
-- [ ] Review Groq's current data retention and processing terms
-- [ ] Decide whether to migrate to a self-hosted model (Ollama) to keep all data on-premises — this is a compliance decision, not a technical one
-- [ ] If staying with Groq: document the data flow in a patient-facing privacy notice
+- [ ] Record the operator's decision: local Ollama (default) or a hosted provider
+- [ ] If hosted: obtain explicit patient consent for sending symptom data to a third party (DPDP Act compliance)
+- [ ] If hosted: review the provider's current data retention and processing terms
+- [ ] Document the data flow in a patient-facing privacy notice regardless of provider
 
 ---
 

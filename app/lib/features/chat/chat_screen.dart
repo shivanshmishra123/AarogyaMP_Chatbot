@@ -11,10 +11,17 @@
 //   6. dispose → ChatService.disconnect()
 import 'dart:async';
 import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_sound/flutter_sound.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import '../../core/api/api_client.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/shared_preferences_provider.dart';
 import '../../core/router/app_router.dart';
@@ -28,11 +35,15 @@ import '../../core/theme/app_theme.dart';
 class ChatScreen extends ConsumerStatefulWidget {
   final String consultationId;
   final String? doctorName;
+  final String? doctorId;
+  final bool readOnly;
 
   const ChatScreen({
     super.key,
     required this.consultationId,
     this.doctorName,
+    this.doctorId,
+    this.readOnly = false,
   });
 
   @override
@@ -44,7 +55,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
-  final bool _isSending = false;
+  bool _isSending = false;
 
   // Unified message state (cached locally and synced with server in live mode)
   final List<ChatMessageModel> _messages = [];
@@ -53,34 +64,79 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   String? _wsError;
   bool _isHistoryLoaded = false;
   String _myRole = 'patient';
+  bool _serverClosed = false;
+  String? _lastPendingMessageId;
+  late final String _cacheKey;
+
+  bool _isUploading = false;
+  bool _isRecording = false;
+  bool _recorderOpened = false;
+  bool _playerOpened = false;
+  FlutterSoundRecorder? _recorder;
+  FlutterSoundPlayer? _player;
+  Timer? _recordTimer;
+  late final ChatService _chatService;
 
   @override
   void initState() {
     super.initState();
     final auth = ref.read(authProvider);
     _myRole = auth.role == UserRole.doctor ? 'doctor' : 'patient';
+    _cacheKey =
+        'chat_history_${auth.userId ?? 'anonymous'}_${widget.consultationId}';
+    _chatService = ChatService(
+      ref.read(consultationServiceProvider),
+      kWsBaseUrl,
+    );
     _loadCachedMessages();
     final docName = widget.doctorName ?? 'Doctor';
-    final docId = widget.consultationId.replaceAll('mock-consult-', '');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (_myRole != 'patient' || widget.doctorId == null) return;
       ref.read(authProvider.notifier).saveDoctorConsultation(
-        doctorId: docId,
+        doctorId: widget.doctorId!,
         consultationId: widget.consultationId,
         doctorName: docName,
       );
     });
     if (!_useMocks) {
-      _connectLive();
+      if (widget.readOnly) {
+        _loadReadOnlyHistory();
+      } else {
+        _connectLive();
+      }
     } else {
       _isHistoryLoaded = true;
+    }
+  }
+
+  Future<void> _loadReadOnlyHistory() async {
+    try {
+      final messages = await ref
+          .read(consultationServiceProvider)
+          .getMessages(widget.consultationId, limit: 100);
+      if (!mounted) return;
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(messages);
+        _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+        _isHistoryLoaded = true;
+        _wsConnected = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isHistoryLoaded = true;
+        _wsError = 'Could not load the consultation transcript.';
+      });
     }
   }
 
   void _loadCachedMessages() {
     try {
       final prefs = ref.read(sharedPreferencesProvider);
-      final raw = prefs.getString('chat_history_${widget.consultationId}');
+      final raw = prefs.getString(_cacheKey);
       if (raw != null && raw.isNotEmpty) {
         final list = (jsonDecode(raw) as List)
             .map((m) => ChatMessageModel.fromJson(m as Map<String, dynamic>))
@@ -99,7 +155,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     try {
       final prefs = ref.read(sharedPreferencesProvider);
       final raw = jsonEncode(_messages.map((m) => m.toJson()).toList());
-      prefs.setString('chat_history_${widget.consultationId}', raw);
+      prefs.setString(_cacheKey, raw);
     } catch (_) {}
   }
 
@@ -107,32 +163,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final auth = ref.read(authProvider);
     final token = auth.accessToken ?? '';
 
-    final chatService = ref.read(chatServiceProvider);
-    chatService.connect(widget.consultationId, token);
-
-    _eventSub = chatService.events.listen(_onChatEvent);
+    _eventSub?.cancel();
+    _chatService.connect(widget.consultationId, token);
+    _eventSub = _chatService.events.listen(_onChatEvent);
   }
 
   void _onChatEvent(ChatServiceEvent event) {
     if (!mounted) return;
     switch (event) {
       case ChatHistoryLoaded(:final messages):
+        var changed = false;
         setState(() {
           for (final msg in messages) {
-            if (!_messages.any((m) => m.id == msg.id)) {
-              _messages.add(msg);
-            }
+            changed = _upsertServerMessage(msg) || changed;
           }
           _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
           _isHistoryLoaded = true;
         });
-        _persistMessages();
+        if (changed) _persistMessages();
         WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom());
 
       case ChatMessageReceived(:final message):
-        // Avoid duplicates (WS may echo our own sent message back)
-        if (!_messages.any((m) => m.id == message.id)) {
-          setState(() => _messages.add(message));
+        var changed = false;
+        setState(() {
+          changed = _upsertServerMessage(message);
+          if (changed) {
+            _messages.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+          }
+        });
+        if (changed) {
           _persistMessages();
           WidgetsBinding.instance
               .addPostFrameCallback((_) => _scrollToBottom());
@@ -142,15 +201,76 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         setState(() {
           _wsConnected = connected;
           _wsError = error;
+          if (connected) _isHistoryLoaded = true;
+          if (error != null && error.toLowerCase().contains('closed')) {
+            _serverClosed = true;
+          }
         });
+
+      case ChatConsultationClosed(:final reason):
+        ref.read(authProvider.notifier).removeConsultation(widget.consultationId);
+        setState(() {
+          _serverClosed = true;
+          _wsConnected = false;
+          _wsError = reason == 'doctor_closed'
+              ? 'This consultation was closed by the doctor.'
+              : 'This consultation is closed.';
+        });
+
+      case ChatServerError(:final message):
+        final pendingId = _lastPendingMessageId;
+        setState(() {
+          if (pendingId != null) {
+            _messages.removeWhere((m) => m.id == pendingId);
+            _lastPendingMessageId = null;
+          }
+        });
+        _persistMessages();
+        _snack(message);
     }
+  }
+
+  /// Inserts a server message without creating a duplicate bubble.
+  ///
+  /// The sender renders an optimistic message with a local `msg-<timestamp>` id,
+  /// while the server echoes the persisted message with a UUID. Match on
+  /// sender + text + a short time window and replace the optimistic copy.
+  bool _upsertServerMessage(ChatMessageModel message) {
+    final optimisticIndex = _messages.indexWhere(
+      (m) =>
+          m.id.startsWith('msg-') &&
+          m.senderRole == message.senderRole &&
+          (m.text ?? '') == (message.text ?? '') &&
+          message.timestamp.toUtc().difference(m.timestamp.toUtc()).inSeconds.abs() <= 30,
+    );
+    if (optimisticIndex != -1) {
+      final replacedId = _messages[optimisticIndex].id;
+      _messages[optimisticIndex] = message;
+      if (_lastPendingMessageId == replacedId) {
+        _lastPendingMessageId = null;
+      }
+      return true;
+    }
+    if (_messages.any((m) => m.id == message.id)) return false;
+    _messages.add(message);
+    return true;
   }
 
   @override
   void dispose() {
     _eventSub?.cancel();
+    _recordTimer?.cancel();
+    if (_isRecording) {
+      _recorder?.stopRecorder().catchError((_) => null);
+    }
+    if (_recorderOpened) {
+      _recorder?.closeRecorder();
+    }
+    if (_playerOpened) {
+      _player?.closePlayer();
+    }
     if (!_useMocks) {
-      ref.read(chatServiceProvider).disconnect();
+      _chatService.dispose();
     }
     _controller.dispose();
     _scrollController.dispose();
@@ -162,6 +282,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void _send() async {
     final text = _controller.text.trim();
     if (text.isEmpty || _isSending) return;
+    if (!_useMocks && !_wsConnected) {
+      _snack('Not connected. Reconnecting before sending.');
+      return;
+    }
+    setState(() => _isSending = true);
     _controller.clear();
 
     final newMsg = ChatMessageModel(
@@ -175,21 +300,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     setState(() {
       _messages.add(newMsg);
+      _lastPendingMessageId = newMsg.id;
     });
     _persistMessages();
     _scrollToBottom();
 
     final docName = widget.doctorName ?? 'Doctor';
-    final docId = widget.consultationId.replaceAll('mock-consult-', '');
-    ref.read(authProvider.notifier).saveDoctorConsultation(
-      doctorId: docId,
-      consultationId: widget.consultationId,
-      doctorName: docName,
-    );
+    if (_myRole == 'patient' && widget.doctorId != null) {
+      ref.read(authProvider.notifier).saveDoctorConsultation(
+        doctorId: widget.doctorId!,
+        consultationId: widget.consultationId,
+        doctorName: docName,
+      );
+    }
 
     if (!_useMocks) {
-      ref.read(chatServiceProvider).sendText(text);
+      _chatService.sendText(text);
     }
+    if (mounted) setState(() => _isSending = false);
   }
 
   void _scrollToBottom() {
@@ -204,17 +332,274 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     });
   }
 
+  // ── Attachments ───────────────────────────────────────────────────────────
+
+  void _showAttachmentSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined, color: AppColors.primary),
+              title: const Text('Photo'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickImage();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.insert_drive_file_outlined, color: AppColors.primary),
+              title: const Text('Document'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickFile();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.audiotrack_rounded, color: AppColors.primary),
+              title: const Text('Audio file'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _pickFile(audioOnly: true);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+      );
+      if (picked == null) return;
+      await _sendAttachment(picked.path, picked.name, 'image');
+    } catch (_) {
+      _snack('Could not pick an image.');
+    }
+  }
+
+  Future<void> _pickFile({bool audioOnly = false}) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: false,
+        type: audioOnly ? FileType.audio : FileType.any,
+      );
+      final picked = result?.files.single;
+      final path = picked?.path;
+      if (picked == null || path == null) return;
+      await _sendAttachment(path, picked.name, _guessAttachmentType(picked.name));
+    } catch (_) {
+      _snack('Could not pick a file.');
+    }
+  }
+
+  String _guessAttachmentType(String name) {
+    final lower = name.toLowerCase();
+    if (RegExp(r'\.(png|jpe?g|webp|gif)$').hasMatch(lower)) return 'image';
+    if (RegExp(r'\.(m4a|aac|mp3|wav|ogg|opus)$').hasMatch(lower)) return 'voice';
+    return 'document';
+  }
+
+  Future<void> _sendAttachment(
+    String localPath,
+    String fileName,
+    String fallbackType,
+  ) async {
+    if (!mounted) return;
+    if (!_useMocks && !_wsConnected) {
+      _snack('Not connected. Reconnect before sending an attachment.');
+      return;
+    }
+    setState(() => _isUploading = true);
+    try {
+      if (_useMocks) {
+        _addLocalAttachment(localPath, fallbackType);
+        return;
+      }
+      final upload = await ref.read(consultationServiceProvider).uploadAttachment(
+            consultationId: widget.consultationId,
+            localPath: localPath,
+            fileName: fileName,
+          );
+      if (!mounted) return;
+      if (!_wsConnected) {
+        _snack('Attachment uploaded, but the connection dropped. Please resend.');
+        return;
+      }
+      _chatService.sendMessage(upload.messageType, upload.filePath);
+    } catch (_) {
+      _snack('Could not send the attachment.');
+    } finally {
+      if (mounted) setState(() => _isUploading = false);
+    }
+  }
+
+  void _addLocalAttachment(String localPath, String messageType) {
+    final msg = ChatMessageModel(
+      id: 'msg-${DateTime.now().millisecondsSinceEpoch}',
+      consultationId: widget.consultationId,
+      senderRole: _myRole,
+      messageType: messageType,
+      filePath: localPath,
+      timestamp: DateTime.now(),
+    );
+    setState(() => _messages.add(msg));
+    _persistMessages();
+    _scrollToBottom();
+  }
+
+  Future<void> _toggleRecording() async {
+    if (_isRecording) {
+      await _stopRecording(send: true);
+      return;
+    }
+
+    final permission = await Permission.microphone.request();
+    if (!permission.isGranted) {
+      _snack('Microphone permission is required to record a voice note.');
+      return;
+    }
+
+    try {
+      _recorder ??= FlutterSoundRecorder();
+      if (!_recorderOpened) {
+        await _recorder!.openRecorder();
+        _recorderOpened = true;
+      }
+      final dir = await getTemporaryDirectory();
+      final path =
+          '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder!.startRecorder(
+        toFile: path,
+        codec: Codec.aacMP4,
+        bitRate: 64000,
+        sampleRate: 16000,
+        numChannels: 1,
+      );
+      if (!mounted) return;
+      setState(() => _isRecording = true);
+      // Reference §14: cap voice notes at 2 minutes.
+      _recordTimer = Timer(const Duration(minutes: 2), () {
+        if (mounted && _isRecording) _stopRecording(send: true);
+      });
+    } catch (_) {
+      _snack('Could not start recording.');
+    }
+  }
+
+  Future<void> _stopRecording({required bool send}) async {
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    String? path;
+    try {
+      path = await _recorder?.stopRecorder();
+    } catch (_) {
+      path = null;
+    }
+    if (mounted) setState(() => _isRecording = false);
+    if (send && path != null) {
+      await _sendAttachment(path, path.split('/').last, 'voice');
+    }
+  }
+
+  Future<String> _resolveAttachmentPath(ChatMessageModel message) async {
+    final filePath = message.filePath;
+    if (filePath == null || filePath.isEmpty) {
+      throw StateError('Attachment has no path');
+    }
+    if (_useMocks || filePath.startsWith('/')) {
+      return filePath;
+    }
+    if (!filePath.startsWith('chat_attachments/')) {
+      throw StateError('Untrusted attachment path');
+    }
+    return ref.read(consultationServiceProvider).downloadAttachment(
+          consultationId: widget.consultationId,
+          storedPath: filePath,
+        );
+  }
+
+  Future<void> _handleAttachmentTap(ChatMessageModel message) async {
+    try {
+      if (message.messageType == 'voice') {
+        final path = await _resolveAttachmentPath(message);
+        if (!mounted) return;
+        _player ??= FlutterSoundPlayer();
+        if (!_playerOpened) {
+          await _player!.openPlayer();
+          _playerOpened = true;
+        }
+        if (_player!.isPlaying) {
+          await _player!.stopPlayer();
+        }
+        await _player!.startPlayer(fromURI: path);
+        return;
+      }
+
+      final path = await _resolveAttachmentPath(message);
+      if (!mounted) return;
+
+      if (message.messageType == 'image') {
+        final bytes = await XFile(path).readAsBytes();
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => Dialog(
+            backgroundColor: Colors.black,
+            child: InteractiveViewer(
+              child: Image.memory(bytes, fit: BoxFit.contain),
+            ),
+          ),
+        );
+        return;
+      }
+
+      final opened = await OpenFilex.open(path);
+      if (opened.type != ResultType.done) {
+        _snack('Could not open the attachment.');
+      }
+    } catch (_) {
+      _snack('Could not open the attachment.');
+    }
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  String _attachmentLabel(String type) {
+    switch (type) {
+      case 'voice':
+        return 'Voice message · tap to play';
+      case 'image':
+        return 'Photo · tap to view';
+      default:
+        return 'Document · tap to open';
+    }
+  }
+
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    final subtitle = _useMocks
-        ? 'Consultation · Active thread'
-        : _wsConnected
-            ? 'Connected'
-            : _wsError != null
-                ? 'Disconnected'
-                : 'Connecting...';
+    final subtitle = (widget.readOnly || _serverClosed)
+        ? 'Closed consultation · read-only transcript'
+        : _useMocks
+            ? 'Consultation · Active thread'
+            : _wsConnected
+                ? 'Connected'
+                : _wsError != null
+                    ? 'Disconnected'
+                    : 'Connecting...';
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -257,7 +642,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                             ),
                       ),
                     ),
-                    if (_wsError!.contains('not found'))
+                    if (_wsError!.contains('not found') ||
+                        _wsError!.contains('closed'))
                       TextButton(
                         onPressed: () => context.push(Routes.doctorList),
                         child: const Text('Find Doctor',
@@ -287,12 +673,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               child: _buildMessageList(),
             ),
 
-            // Input bar
-            _InputBar(
-              controller: _controller,
-              isSending: _isSending,
-              onSend: _send,
-            ),
+            // Input bar (hidden for closed/read-only transcripts)
+            if (widget.readOnly || _serverClosed)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                color: AppColors.surfaceContainerLow,
+                child: const Text(
+                  'This consultation is closed. The transcript is read-only.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: 'NotoSans',
+                    fontSize: 12,
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              _InputBar(
+                controller: _controller,
+                isSending: _isSending,
+                enabled: _useMocks || _wsConnected,
+                isRecording: _isRecording,
+                isUploading: _isUploading,
+                onAttach: _showAttachmentSheet,
+                onMic: _toggleRecording,
+                onSend: _send,
+              ),
           ],
         ),
       ),
@@ -322,10 +729,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       itemBuilder: (context, i) {
         final m = _messages[i];
         final isMe = m.senderRole == _myRole;
+        final isAttachment = m.messageType != 'text';
         return _ChatBubble(
-          text: m.text ?? '[${m.messageType}]',
+          text: isAttachment
+              ? _attachmentLabel(m.messageType)
+              : (m.text ?? ''),
           isMe: isMe,
           timestamp: m.timestamp,
+          messageType: m.messageType,
+          onTap: isAttachment ? () => _handleAttachmentTap(m) : null,
         );
       },
     );
@@ -339,31 +751,56 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 class _InputBar extends StatelessWidget {
   final TextEditingController controller;
   final bool isSending;
+  final bool enabled;
+  final bool isRecording;
+  final bool isUploading;
+  final VoidCallback onAttach;
+  final VoidCallback onMic;
   final VoidCallback onSend;
 
   const _InputBar({
     required this.controller,
     required this.isSending,
+    required this.enabled,
+    required this.isRecording,
+    required this.isUploading,
+    required this.onAttach,
+    required this.onMic,
     required this.onSend,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      padding: const EdgeInsets.fromLTRB(6, 8, 10, 12),
       decoration: const BoxDecoration(
         color: AppColors.surface,
         border: Border(top: BorderSide(color: AppColors.surfaceBorder)),
       ),
       child: Row(
         children: [
+          IconButton(
+            onPressed: (enabled && !isUploading) ? onAttach : null,
+            tooltip: 'Attach',
+            icon: isUploading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.attach_file_rounded,
+                    color: AppColors.primary),
+          ),
           Expanded(
             child: TextField(
               controller: controller,
+              enabled: enabled && !isRecording,
               textInputAction: TextInputAction.send,
-              onSubmitted: (_) => onSend(),
+              onSubmitted: (_) => enabled ? onSend() : null,
               decoration: InputDecoration(
-                hintText: 'Type a message...',
+                hintText: isRecording
+                    ? 'Recording… tap the mic to stop'
+                    : 'Type a message...',
                 filled: true,
                 fillColor: AppColors.background,
                 border: OutlineInputBorder(
@@ -385,14 +822,21 @@ class _InputBar extends StatelessWidget {
               maxLines: null,
             ),
           ),
-          const SizedBox(width: 10),
+          IconButton(
+            onPressed: enabled ? onMic : null,
+            tooltip: isRecording ? 'Stop recording' : 'Record voice note',
+            icon: Icon(
+              isRecording ? Icons.stop_circle_rounded : Icons.mic_rounded,
+              color: isRecording ? AppColors.emergencyRed : AppColors.primary,
+            ),
+          ),
           GestureDetector(
-            onTap: isSending ? null : onSend,
+            onTap: (isSending || !enabled || isRecording) ? null : onSend,
             child: Container(
-              width: 46,
-              height: 46,
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(
-                color: isSending
+                color: (isSending || !enabled || isRecording)
                     ? AppColors.primary.withValues(alpha: 0.4)
                     : AppColors.primary,
                 shape: BoxShape.circle,
@@ -411,17 +855,31 @@ class _ChatBubble extends StatelessWidget {
   final String text;
   final bool isMe;
   final DateTime timestamp;
+  final String messageType;
+  final VoidCallback? onTap;
 
   const _ChatBubble({
     required this.text,
     required this.isMe,
     required this.timestamp,
+    this.messageType = 'text',
+    this.onTap,
   });
+
+  IconData _attachmentIcon(String type) {
+    switch (type) {
+      case 'voice':
+        return Icons.play_circle_outline_rounded;
+      case 'image':
+        return Icons.image_outlined;
+      default:
+        return Icons.description_outlined;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final timeStr = DateFormat('HH:mm').format(timestamp.toLocal());
-    return Padding(
+    final timeStr = DateFormat('HH:mm').format(timestamp.toLocal());    return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         mainAxisAlignment:
@@ -459,11 +917,37 @@ class _ChatBubble extends StatelessWidget {
                         ? null
                         : Border.all(color: AppColors.surfaceBorder),
                   ),
-                  child: Text(
-                    text,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: isMe ? Colors.white : AppColors.onSurface,
+                  child: GestureDetector(
+                    onTap: onTap,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (messageType != 'text') ...[
+                          Icon(
+                            _attachmentIcon(messageType),
+                            size: 16,
+                            color: isMe ? Colors.white : AppColors.primary,
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Flexible(
+                          child: Text(
+                            text,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  color: isMe
+                                      ? Colors.white
+                                      : AppColors.onSurface,
+                                  decoration: onTap != null
+                                      ? TextDecoration.underline
+                                      : null,
+                                ),
+                          ),
                         ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 3),

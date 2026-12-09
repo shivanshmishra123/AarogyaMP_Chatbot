@@ -4,6 +4,7 @@
 // Mock path: USE_MOCKS=true keeps in-memory mock for dev/design review.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/theme/app_theme.dart';
@@ -45,19 +46,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             hintRole: UserRole.patient,
           );
       if (!mounted) return;
-      final auth = ref.read(authProvider);
-      if (auth.role == UserRole.doctor) {
-        if (auth.isDoctorVerified) {
-          context.go(Routes.doctorQueue);
-        } else {
-          context.go(Routes.pendingVerification);
-        }
-      } else {
-        context.go(Routes.patientHome);
-      }
+      _routeAfterLogin();
     } on Exception catch (e) {
       if (!mounted) return;
-      final msg = _friendlyError(e.toString());
+      final msg = _friendlyError(_detailFrom(e));
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -70,6 +62,50 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  void _routeAfterLogin() {
+    final auth = ref.read(authProvider);
+    if (auth.role == UserRole.doctor) {
+      if (auth.isDoctorVerified) {
+        context.go(Routes.doctorQueue);
+      } else {
+        context.go(Routes.pendingVerification);
+      }
+    } else {
+      context.go(Routes.patientHome);
+    }
+  }
+
+  Future<void> _demoDoctorLogin() async {
+    setState(() => _isLoading = true);
+    try {
+      await ref.read(authProvider.notifier).login(
+            phone: '9876543210',
+            password: 'Doctor@123',
+            hintRole: UserRole.doctor,
+          );
+      if (!mounted) return;
+      _routeAfterLogin();
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  String _detailFrom(Object error) {
+    if (error is DioException) {
+      final data = error.response?.data;
+      if (data is Map) {
+        final detail = data['detail'];
+        if (detail is String && detail.isNotEmpty) return detail;
+        final nested = data['error'];
+        if (nested is Map && nested['message'] is String) {
+          return nested['message'] as String;
+        }
+      }
+      return error.response?.statusCode?.toString() ?? error.toString();
+    }
+    return error.toString();
   }
 
   /// Convert raw Dio/server error messages into user-friendly text.
@@ -339,25 +375,44 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
                 const SizedBox(height: 10),
 
-                // Instant Guest Access
-                Center(
-                  child: TextButton.icon(
-                    onPressed: () {
-                      ref.read(authProvider.notifier).loginAsGuest();
-                      context.go(Routes.patientHome);
-                    },
-                    icon: const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.secondary),
-                    label: Text(
-                      isHindi ? 'अतिथि के रूप में आगे बढ़ें' : 'Continue as Guest',
-                      style: const TextStyle(
-                        fontFamily: 'NotoSans',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.secondary,
+                // Instant Guest Access (mock mode only — live mode has no
+                // anonymous patient identity, so a fake token would 401)
+                if (_useMocks)
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () {
+                        ref.read(authProvider.notifier).loginAsGuest();
+                        context.go(Routes.patientHome);
+                      },
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.secondary),
+                      label: Text(
+                        isHindi ? 'अतिथि के रूप में आगे बढ़ें' : 'Continue as Guest',
+                        style: const TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.secondary,
+                        ),
                       ),
                     ),
                   ),
-                ),
+                if (_useMocks)
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: _isLoading ? null : _demoDoctorLogin,
+                      icon: const Icon(Icons.medical_services_outlined,
+                          size: 16, color: AppColors.primary),
+                      label: Text(
+                        isHindi ? 'डेमो डॉक्टर के रूप में खोलें' : 'Open demo doctor account',
+                        style: const TextStyle(
+                          fontFamily: 'NotoSans',
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

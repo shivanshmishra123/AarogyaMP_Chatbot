@@ -13,10 +13,9 @@ services:
 
   ollama-pull:
     environment:
-      # Small 3B model — fits in 16GB M4 Air, ~2GB download, 3-6s inference
-      - OLLAMA_MODEL=llama3.2:3b-instruct
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
 
   api:
     environment:
-      - LLM_MODEL=llama3.2:3b-instruct
-      - LLM_TIMEOUT_SECONDS=30
+      - LLM_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
+      - LLM_TIMEOUT_SECONDS=75

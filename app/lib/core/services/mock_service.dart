@@ -98,7 +98,12 @@ class MockService {
   }
 
   /// Returns all mock doctors, optionally filtered by specialty.
-  Future<List<Doctor>> getDoctors({String? specialty}) async {
+  Future<List<Doctor>> getDoctors({
+    String? specialty,
+    double? lat,
+    double? lng,
+    double? radiusKm,
+  }) async {
     final raw = await _loadDoctors();
     final doctors = raw
         .where((e) => !(e as Map<String, dynamic>).containsKey('_comment'))
@@ -108,6 +113,10 @@ class MockService {
           final dSpec = d.specialty.trim().toLowerCase();
           final sSpec = specialty.trim().toLowerCase();
           return dSpec == sSpec || dSpec.contains(sSpec) || sSpec.contains(dSpec);
+        })
+        .where((d) {
+          if (radiusKm == null) return true;
+          return d.distanceKm != null && d.distanceKm! <= radiusKm;
         })
         .toList()
       ..sort((a, b) => (a.distanceKm ?? 99).compareTo(b.distanceKm ?? 99));

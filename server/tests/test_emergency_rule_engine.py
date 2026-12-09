@@ -64,7 +64,6 @@ def test_emergency_keyword_is_flagged(personas):
 
 
 # ── Non-emergency personas should NOT be flagged ──────────────
-
 def test_low_risk_not_emergency(personas):
     """persona_low must NOT be flagged as emergency."""
     persona = personas["persona_low"]
@@ -80,7 +79,7 @@ def test_moderate_risk_not_emergency(personas):
 
 
 def test_high_risk_not_emergency(personas):
-    """persona_high must NOT be flagged as emergency (thresholds are clinical decisions)."""
+    """persona_high must NOT be flagged as emergency (no approved keyword/vital trigger)."""
     persona = personas["persona_high"]
     result = run(raw_text=persona["raw_text"], **_vitals_kwargs(persona))
     assert result.is_emergency is False, f"HIGH-risk persona wrongly flagged: {result.triggers}"
@@ -210,3 +209,49 @@ def test_result_triggers_is_list(personas):
     persona = personas["persona_low"]
     result = run(raw_text=persona["raw_text"], **_vitals_kwargs(persona))
     assert isinstance(result.triggers, list)
+
+
+def test_optional_hindi_keyword_list_is_supported(monkeypatch):
+    """
+    Clinicians can add an approved `keywords_hi` list without a code change.
+    This test uses synthetic, non-clinical test data only.
+    """
+    from app.services import emergency_rule_engine as engine
+
+    monkeypatch.setattr(
+        engine,
+        "_RULES",
+        [
+            {
+                "id": "EMG_KEYWORD_MATCH",
+                "keywords": [],
+                "keywords_hi": ["सांस नहीं आ रही"],
+                "keywords_en_extra": ["cannot breathe properly"],
+            }
+        ],
+    )
+    hindi = engine.run(raw_text="मुझे सांस नहीं आ रही है")
+    english = engine.run(raw_text="I cannot breathe properly")
+    assert hindi.is_emergency is True
+    assert english.is_emergency is True
+    assert any(t["rule_id"] == "EMG_KEYWORD_MATCH" for t in hindi.triggers)
+
+
+# ── Clinician-approved multilingual keywords (2026-12-09) ────────
+
+def test_approved_hindi_emergency_phrase():
+    result = run(raw_text="मुझे सांस नहीं आ रही है")
+    assert result.is_emergency is True
+    assert any(t["rule_id"] == "EMG_KEYWORD_MATCH" for t in result.triggers)
+
+
+def test_approved_hinglish_emergency_phrase():
+    result = run(raw_text="mujhe seene me tez dard hai")
+    assert result.is_emergency is True
+    assert any(t["rule_id"] == "EMG_KEYWORD_MATCH" for t in result.triggers)
+
+
+def test_approved_english_extension_phrase():
+    result = run(raw_text="I have chest pressure")
+    assert result.is_emergency is True
+    assert any(t["rule_id"] == "EMG_KEYWORD_MATCH" for t in result.triggers)

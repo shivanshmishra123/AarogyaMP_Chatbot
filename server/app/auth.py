@@ -80,9 +80,14 @@ def verify_token(token: str) -> dict:
         )
 
 
-def get_user_by_token(token: str, db: Session) -> dict:
+def get_user_by_token(token: str, db: Session, expected_type: str = "access") -> dict:
     """Helper to authenticate and fetch user from a JWT token (used in REST and WS)."""
     payload = verify_token(token)
+    if payload.get("type") != expected_type:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Expected a {expected_type} token",
+        )
     user_id = payload.get("sub")
     role = payload.get("role")
 
@@ -138,10 +143,22 @@ def require_patient(current_user: dict = Depends(get_current_user)) -> dict:
 
 
 def require_doctor(current_user: dict = Depends(get_current_user)) -> dict:
-    """Guard restricting access strictly to doctors."""
+    """Guard restricting access strictly to verified doctors.
+
+    Unverified/rejected doctors may still log in (so the app can show the
+    "pending verification" screen), but they must not reach doctor-only data
+    such as the patient queue or consultation controls.
+    """
     if current_user.get("role") != "doctor":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access restricted to doctors only",
+        )
+    user = current_user.get("user")
+    verification_status = getattr(user, "verification_status", None)
+    if verification_status != "verified":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Doctor account is pending verification",
         )
     return current_user

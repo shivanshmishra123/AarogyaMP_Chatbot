@@ -9,6 +9,12 @@ Person A owns this file.
     3. Incrementing the relevant schema version comment below
 
 Last frozen: Milestone 0 (2026-09-21)
+Post-CP3 (2026-12-08): PatientQueueItem gained optional linked-assessment fields
+(assessment_id, symptom_report_id, possible_conditions, recommended_specialty,
+recommendation_text, ai_status); ConsultationSummary + ConsultationHistoryResponse
+added for GET /api/consultations; DoctorOut gained latitude/longitude; and
+WsIncomingMessage now accepts `document`. No existing field was renamed/removed.
+Reference §11 was updated in the same change.
 """
 from datetime import datetime
 from typing import List, Literal, Optional
@@ -31,6 +37,10 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     phone: str
     password: str
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
 
 class AuthResponse(BaseModel):
     access_token: str
@@ -123,6 +133,8 @@ class DoctorOut(BaseModel):
     email: Optional[str] = None
     hospital: Optional[str] = None
     address: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     availability: Optional[dict] = None
     verification_status: str           # always "verified" in results — enforced server-side
 
@@ -144,6 +156,24 @@ class ConsultationResponse(BaseModel):
     consultation_id: str
 
 
+class ConsultationSummary(BaseModel):
+    """One row in a patient's or doctor's consultation history."""
+    consultation_id: str
+    role: Literal["patient", "doctor"]
+    peer_name: str
+    peer_specialty: Optional[str] = None
+    channel: str
+    status: str
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    symptom_report_id: Optional[str] = None
+    risk_level: Optional[str] = None
+
+
+class ConsultationHistoryResponse(BaseModel):
+    consultations: List[ConsultationSummary]
+
+
 # ── Chat ──────────────────────────────────────────────────────
 
 class ChatMessageOut(BaseModel):
@@ -160,7 +190,7 @@ class ChatMessageListResponse(BaseModel):
 
 class WsIncomingMessage(BaseModel):
     """WebSocket message format — Reference §11 /ws/chat"""
-    type: Literal["text", "voice", "image"]
+    type: Literal["text", "voice", "image", "document"]
     content: str
 
 
@@ -182,7 +212,16 @@ class PatientQueueItem(BaseModel):
     risk_level: Optional[str] = None
     is_emergency: bool = False
     started_at: datetime
-    vitals: Optional[VitalsOut] = None  # Added M4: doctor sees patient vitals in queue
+    vitals: Optional[VitalsOut] = None
+    # Linked assessment — populated when the consultation has a symptom_report_id.
+    # Added post-CP3 so the doctor dashboard can render the AI card without
+    # stitching a second request (Reference §11 doctor queue).
+    assessment_id: Optional[str] = None
+    symptom_report_id: Optional[str] = None
+    possible_conditions: Optional[List[PossibleCondition]] = None
+    recommended_specialty: Optional[str] = None
+    recommendation_text: Optional[str] = None
+    ai_status: Optional[Literal["ok", "unavailable", "skipped"]] = None
 
 
 # ── Admin ─────────────────────────────────────────────────────

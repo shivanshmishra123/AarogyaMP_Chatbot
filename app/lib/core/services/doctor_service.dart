@@ -49,15 +49,21 @@ class DoctorService {
     }).toList();
   }
 
-  /// Fallback when navigating to profile without a pre-loaded Doctor object.
-  /// No GET /api/doctors/{id} endpoint exists yet (M3 TODO for Person A).
-  /// We fetch all and filter — acceptable because list is small in pilot.
+  /// Fetch a single verified doctor by ID (GET /api/doctors/{id}).
+  /// Returns null on 404 (unverified or missing) so the UI can show a clean
+  /// "profile unavailable" state.
   Future<Doctor?> getDoctorById(String id) async {
-    final all = await getDoctors();
-    return all.cast<Doctor?>().firstWhere(
-          (d) => d?.id == id,
-          orElse: () => null,
-        );
+    try {
+      final response = await _dio.get(Endpoints.getDoctor(id));
+      final raw = response.data;
+      if (raw is Map) {
+        return Doctor.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return null;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return null;
+      rethrow;
+    }
   }
 }
 

@@ -48,12 +48,12 @@
 
     {
       "id": "persona_high",
-      "label": "HIGH risk — chest tightness + breathlessness",
+      "label": "HIGH risk — high fever + severe body pain",
       "input_mode": "text",
-      "raw_text": "I have chest tightness and feeling breathless when walking. Started 3 hours ago. I am also sweating a lot.",
-      "duration_text": "3 hours",
+      "raw_text": "I have had a high fever of 103°F since last night with severe body pain and dizziness. I feel very weak.",
+      "duration_text": "1 day",
       "vitals": {
-        "temperature_f": 99.1,
+        "temperature_f": 103.1,
         "heart_rate_bpm": 118,
         "systolic_bp": 155,
         "diastolic_bp": 95,
@@ -64,7 +64,7 @@
         "is_emergency": false,
         "risk_level": "HIGH",
         "ai_status_should_not_be": "skipped",
-        "_note": "Rule engine should NOT flag this as emergency (thresholds are clinical decisions). AI should return HIGH."
+        "_note": "High-risk but not emergency: vitals stay inside clinician-approved emergency bounds, and the text avoids emergency keywords."
       }
     },
 

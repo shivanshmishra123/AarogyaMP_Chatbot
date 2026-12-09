@@ -35,6 +35,10 @@ class AuthInterceptor extends Interceptor {
   final SharedPreferences _prefs;
   static const _kAccessToken = 'auth_access_token';
 
+  /// Set by AuthNotifier so a 401 can clear the in-memory session and let the
+  /// router redirect to login, instead of only deleting stored tokens.
+  static void Function()? onUnauthorized;
+
   AuthInterceptor(this._prefs);
 
   @override
@@ -47,14 +51,67 @@ class AuthInterceptor extends Interceptor {
   }
 
   @override
-  void onError(DioException err, ErrorInterceptorHandler handler) {
+  void onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (err.response?.statusCode == 401 &&
+        err.requestOptions.extra['__retried_after_refresh'] != true) {
+      // Only refresh if this request used the current access token.
+      final sent = err.requestOptions.headers['Authorization']?.toString();
+      final stored = _prefs.getString(_kAccessToken);
+      if (sent != null && stored != null && sent != 'Bearer $stored') {
+        handler.next(err);
+        return;
+      }
+
+      final refresh = _prefs.getString('auth_refresh_token');
+      if (refresh != null && refresh.isNotEmpty) {
+        try {
+          final refreshDio = Dio(BaseOptions(baseUrl: err.requestOptions.baseUrl));
+          final response = await refreshDio.post(
+            '/api/auth/refresh',
+            data: {'refresh_token': refresh},
+          );
+          final data = response.data as Map<String, dynamic>;
+          final newAccess = data['access_token'] as String;
+          await _prefs.setString(_kAccessToken, newAccess);
+          await _prefs.setString(
+              'auth_refresh_token', data['refresh_token'] as String);
+
+          final retryOptions = err.requestOptions
+            ..headers['Authorization'] = 'Bearer $newAccess'
+            ..extra['__retried_after_refresh'] = true;
+          final retryResponse = await Dio(
+            BaseOptions(baseUrl: err.requestOptions.baseUrl),
+          ).fetch(retryOptions);
+          handler.resolve(retryResponse);
+          return;
+        } catch (_) {
+          // Fall through to clearing the session.
+        }
+      }
+    }
+
     if (err.response?.statusCode == 401) {
+      // Only clear the session if the failed request used the current token.
+      // A late 401 from an old request must not wipe a freshly issued session.
+      final sent = err.requestOptions.headers['Authorization']?.toString();
+      final stored = _prefs.getString(_kAccessToken);
+      if (sent != null && stored != null && sent != 'Bearer $stored') {
+        handler.next(err);
+        return;
+      }
       // Token expired or invalid: clear stored credentials.
       // On next app start tryRestoreSession() will find no token → login screen.
       _prefs.remove(_kAccessToken);
       _prefs.remove('auth_refresh_token');
       _prefs.remove('auth_role');
       _prefs.remove('auth_user_id');
+      for (final key in _prefs
+          .getKeys()
+          .where((k) => k.startsWith('chat_history_'))
+          .toList()) {
+        _prefs.remove(key);
+      }
+      onUnauthorized?.call();
       // Let the error propagate — callers handle DioException 401 with a
       // "session expired" message (see individual service error handling).
     }

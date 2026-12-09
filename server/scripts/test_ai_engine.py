@@ -106,7 +106,7 @@ def main():
             print(f"[NOTE] Risk level {result.risk_level} differs from expected {expected_risk} (AI judgment may vary)")
 
     print(f"\n{'='*60}")
-    print("PASS — Groq -> Section 9 JSON schema round-trip verified")
+    print("PASS — configured LLM -> Section 9 JSON schema round-trip verified")
     print(f"{'='*60}\n")
 
 
