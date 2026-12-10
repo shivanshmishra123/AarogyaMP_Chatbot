@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-10 — Full-Flow Test (API E2E + Real UI Click-Through via Headless Chrome/CDP)
+
+No code changes. Ran the whole patient flow two ways against a native backend (sqlite demo DB, Ollama `llama3.2:3b`) — no Docker, to stay light on the 8 GB test Mac:
+
+**API E2E script (13 steps):** health, demo doctor login, patient register, `/api/auth/me`, public doctor directory, normal assessment via real Ollama (~6-14 s, MODERATE, `ai_status=ok`), emergency keyword short-circuit (0.0 s, EMERGENCY), consultation creation linked via `symptom_report_id = assessment_id`, doctor queue with AI fields, bidirectional WebSocket chat, persisted history, doctor close, patient history. All passed; the one reported failure was a test-script artifact — the server broadcasts a sender's own message back as the first frame (app dedupes by message id), so the script asserted on the wrong frame. Both chat messages were persisted (history count = 2).
+
+**UI click-through:** built `flutter build web` (`USE_MOCKS=false`, localhost API/WS), served it, and drove it with headless Chrome over CDP (touch/mouse events, real-time waits — virtual-time screenshots freeze Flutter transitions mid-animation, which looks like a stuck splash but is not). Verified on screen: splash -> login (real API auth) -> patient home -> Type Symptoms (min-length validation, char count) -> Vitals step (all optional, correctly "Not entered", no fabricated defaults) -> duration -> assessment result from the local model with the mandatory disclaimer line rendered UI-side (the frozen §11 API shape intentionally has no disclaimer field; it lives in the §9 LLM output and the UI copy) -> Find a General Physician (verified filter, "(TEST DATA)" hospital labels, graceful no-GPS state) -> Chat (consultation 201, WebSocket "Connected", message sent/persisted/rendered).
+
+**Gotchas found:**
+- A pre-existing native `server/storage/demo.db` predates the phone-canonicalization fix (doctor phones stored as `+91-TEST-00001`, un-loginable). Re-running `server/scripts/seed_doctors.py` canonicalizes phones in place (9000000001 / Doctor@123). Docker `--demo` uses a fresh volume + current seed script and is unaffected. demo.db is gitignored.
+- With ntfy not running (native mode), chat sends log `[ntfy] ConnectError` — notification failure is isolated by design and does not affect chat.
+- Doctor-side UI was API-tested only (queue/WS/close), not click-tested; no iOS simulator exists on this machine (no simctl), so native iOS/Android device behavior (background push, camera/mic/GPS permissions) still needs a physical phone.
+
+---
+
 ## 2026-12-10 — ntfy Sender Names Restored (No Message Previews)
 
 Notifications now show who sent the message in the title (`New message from <patient>`, `<doctor> replied`, queue body `<patient> is waiting...`) while the body remains generic. Message/symptom previews are never sent to ntfy; the consultations handler no longer derives a preview from chat content.
