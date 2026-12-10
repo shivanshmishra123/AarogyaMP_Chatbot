@@ -488,3 +488,30 @@ def test_emergency_keyword_wins_over_invalid_vitals(client):
 def test_haversine_antipode_does_not_crash():
     from app.services.doctor_search import haversine_km
     assert haversine_km(-82, -179, 82, 1) > 19000
+
+
+def test_notification_shows_sender_without_message_preview(monkeypatch):
+    import asyncio
+    from app.services import notifications
+
+    sent = []
+
+    async def fake_send(topic, title, body, priority="default", tags="hospital"):
+        sent.append({"topic": topic, "title": title, "body": body})
+
+    monkeypatch.setattr(notifications, "_send_ntfy", fake_send)
+
+    async def run():
+        await notifications.send_new_message_notification("doc-1", "Ramesh Kumar", "I have fever and chest pain")
+        await notifications.send_doctor_responded_notification("pat-1", "Dr. Sharma", "Take paracetamol")
+        await notifications.send_queue_notification("doc-1", "Ramesh Kumar")
+
+    asyncio.run(run())
+    assert [m["title"] for m in sent] == [
+        "New message from Ramesh Kumar",
+        "Dr. Sharma replied",
+        "New patient in queue",
+    ]
+    joined = " ".join(m["body"] for m in sent)
+    assert "Ramesh Kumar is waiting" in joined
+    assert "fever" not in joined and "chest pain" not in joined and "paracetamol" not in joined

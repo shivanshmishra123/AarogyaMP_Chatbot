@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-10 — ntfy Sender Names Restored (No Message Previews)
+
+Notifications now show who sent the message in the title (`New message from <patient>`, `<doctor> replied`, queue body `<patient> is waiting...`) while the body remains generic. Message/symptom previews are never sent to ntfy; the consultations handler no longer derives a preview from chat content.
+
+Verified with a regression test asserting sender titles and that sensitive preview text never reaches the notification body.
+
+---
+
 ## 2026-12-10 — Six-Agent Adversarial Audit + Fix Pass
 
 **Who:** AI session coordinating six read-only audit agents (backend, AI/clinical, Flutter core, Flutter UI, contracts/build, security), then fixing confirmed defects.

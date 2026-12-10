@@ -162,6 +162,13 @@ def register_patient_token(patient_id: str, token: str) -> None:
     logger.info(f"[Devices] Registered patient token for {patient_id}")
 
 
+
+def _sender_title(name: str, fallback: str) -> str:
+    """Sanitize a display name for a notification title (no message content)."""
+    clean = " ".join(str(name or "").split())
+    clean = "".join(ch for ch in clean if ch >= " ")[:60].strip()
+    return clean or fallback
+
 # ── Public notification helpers ────────────────────────────────────────────────
 
 async def send_new_message_notification(doctor_id: str, patient_name: str, preview: str) -> None:
@@ -169,10 +176,10 @@ async def send_new_message_notification(doctor_id: str, patient_name: str, previ
     Notify a doctor that a patient sent a new chat message.
     Called from the WebSocket handler after each persisted message.
     """
-    # Content-free ping: names/previews are health-adjacent and must not be
-    # cached by ntfy or traverse unauthenticated topics.
+    # Sender-name ping only: message/symptom previews must not be cached by
+    # ntfy or traverse unauthenticated topics. The body stays generic.
     body_text = "You have a new message."
-    title_text = "AarogyaMP"
+    title_text = f"New message from {_sender_title(patient_name, 'a patient')}"
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(
@@ -199,8 +206,8 @@ async def send_queue_notification(doctor_id: str, patient_name: str) -> None:
     Notify a doctor that a new patient has appeared in their consultation queue.
     Called from consultations.py when a consultation is created.
     """
-    title_text = "New Patient in Queue"
-    body_text = "A patient is waiting for a consultation."
+    title_text = "New patient in queue"
+    body_text = f"{_sender_title(patient_name, 'A patient')} is waiting for a consultation."
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(
@@ -228,7 +235,7 @@ async def send_doctor_responded_notification(patient_id: str, doctor_name: str, 
     Called from the WebSocket handler when sender_role == 'doctor'.
     """
     body_text = "You have a new message."
-    title_text = "AarogyaMP"
+    title_text = f"{_sender_title(doctor_name, 'Your doctor')} replied"
 
     # 1. Primary: ntfy self-hosted push
     await _send_ntfy(

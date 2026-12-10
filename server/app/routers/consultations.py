@@ -932,15 +932,11 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
 
             await manager.broadcast(consultation_id, broadcast_payload)
 
-            preview = (
-                msg_in.content[:80]
-                if msg_in.type == "text"
-                else f"[{msg_in.type} message]"
-            )
+            # Notifications carry the sender name only — never message content.
             if role == "patient":
-                asyncio.create_task(send_new_message_notification(doctor_id=doctor_id, patient_name="", preview=""))
+                asyncio.create_task(send_new_message_notification(doctor_id=doctor_id, patient_name=patient_name, preview=""))
             elif role == "doctor":
-                asyncio.create_task(send_doctor_responded_notification(patient_id=patient_id, doctor_name="", preview=""))
+                asyncio.create_task(send_doctor_responded_notification(patient_id=patient_id, doctor_name=doctor_name, preview=""))
 
     except WebSocketDisconnect:
         await manager.disconnect(consultation_id, websocket)
