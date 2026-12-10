@@ -43,7 +43,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r server/requirements.txt pyjwt
+          pip install -r server/requirements.txt
 
       - name: Create local storage directory
         run: |
@@ -68,6 +68,14 @@ jobs:
       - name: Run Full Backend Test Suite
         run: |
           python -m pytest server/tests/ -v
+
+      - name: Validate Docker delivery
+        run: |
+          bash -n server/start.sh server/stop.sh
+          cp server/.env.example server/.env
+          docker build -f server/Dockerfile server
+          docker compose -f server/docker-compose.yml -f server/docker-compose.gpu.yml config >/dev/null
+          docker compose -f server/docker-compose.yml config >/dev/null
 
   test-flutter:
     name: Flutter Analyze & Tests

@@ -21,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from app.services import ai_symptom_engine
+from app.services import ai_symptom_engine, emergency_rule_engine
+from app.services.vitals_validator import validate_vitals
 from app.services.specialty_mapper import resolve as resolve_specialty
 
 
@@ -57,8 +58,21 @@ def main():
     print(f"Vitals: {persona.get('vitals', {})}")
     print(f"{'='*60}\n")
 
-    # Run the AI engine
     vitals = persona.get("vitals", {})
+    validation = validate_vitals(temperature_f=vitals.get("temperature_f"), heart_rate_bpm=vitals.get("heart_rate_bpm"), systolic_bp=vitals.get("systolic_bp"), diastolic_bp=vitals.get("diastolic_bp"), spo2_pct=vitals.get("spo2_pct"), age=vitals.get("age"))
+    valid_vitals = {k: v for k, v in vitals.items() if k not in validation.flagged_fields}
+    emergency = emergency_rule_engine.run(raw_text=persona["raw_text"], temperature_f=valid_vitals.get("temperature_f"), heart_rate_bpm=valid_vitals.get("heart_rate_bpm"), systolic_bp=valid_vitals.get("systolic_bp"), diastolic_bp=valid_vitals.get("diastolic_bp"), spo2_pct=valid_vitals.get("spo2_pct"))
+    expected = persona.get("expected", {})
+    if emergency.is_emergency:
+        expected_trigger = expected.get("emergency_triggers_should_include")
+        ok = expected_trigger in [t["rule_id"] for t in emergency.triggers] if expected_trigger else True
+        print(f"[EMERGENCY] triggers={emergency.triggers} ai_status=skipped pass={ok}")
+        sys.exit(0 if ok else 1)
+    if not validation.is_valid:
+        print(f"[INVALID VITALS] flagged={validation.flagged_fields} messages={validation.messages}")
+        sys.exit(0 if expected.get("flagged_invalid_fields") == validation.flagged_fields or not expected.get("flagged_invalid_fields") else 1)
+
+    # Run the AI engine (non-emergency, sanity-valid personas only)
     result, ai_status = asyncio.run(
         ai_symptom_engine.analyze(
             raw_text=persona["raw_text"],

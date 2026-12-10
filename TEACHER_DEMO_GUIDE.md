@@ -105,7 +105,7 @@ flutter test
 flutter analyze
 
 # 3. Run Backend pytest suite:
-docker compose exec api pytest
+PYTHONPATH=server ./server/.venv/bin/python -m pytest server/tests -q
 ```
 
 ### Stop All Services:

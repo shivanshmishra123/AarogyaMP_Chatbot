@@ -20,6 +20,7 @@ Milestone 2 additions:
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -41,7 +42,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.auth import get_current_user, get_user_by_token, require_doctor, require_patient
+from app.auth import get_current_user, get_user_by_token, require_doctor, require_patient, verify_token
 from app.config import settings
 from app.database import get_db
 from app.models import AIAssessment, ChatMessage, Consultation, Doctor, Patient, SymptomReport, Vitals
@@ -153,6 +154,61 @@ class ChatConnectionManager:
 manager = ChatConnectionManager()
 
 
+def _persist_ws_message_sync(bind, consultation_id: str, role: str, user_id: str, message_type: str, content: str) -> dict:
+    """Persist one WS message in a short session (run via asyncio.to_thread)."""
+    Session = sessionmaker(bind=bind, autoflush=False)
+    with Session() as msg_db:
+        live = msg_db.query(Consultation).filter(Consultation.id == consultation_id).first()
+        if live is None or live.status != "open" or (user_id != live.patient_id and user_id != live.doctor_id):
+            raise PermissionError("consultation no longer writable")
+        if role == "doctor":
+            live_doctor = msg_db.query(Doctor).filter(Doctor.id == user_id).first()
+            if live_doctor is None or live_doctor.verification_status != "verified":
+                raise PermissionError("doctor no longer verified")
+        chat_msg = ChatMessage(
+            consultation_id=consultation_id,
+            sender_role=role,
+            message_type=message_type,
+            text=content if message_type == "text" else None,
+            file_path=content if message_type in ["voice", "image", "document"] else None,
+        )
+        msg_db.add(chat_msg)
+        msg_db.commit()
+        msg_db.refresh(chat_msg)
+        return {
+            "id": chat_msg.id,
+            "consultation_id": consultation_id,
+            "sender_role": role,
+            "message_type": message_type,
+            "text": chat_msg.text,
+            "file_path": chat_msg.file_path,
+            "timestamp": chat_msg.timestamp.isoformat(),
+        }
+
+
+_ws_user_sockets: Dict[str, int] = {}
+_ws_user_buckets: Dict[str, object] = {}
+_ws_state_lock = asyncio.Lock()
+
+
+async def _acquire_ws_user(user_id: str) -> bool:
+    async with _ws_state_lock:
+        count = _ws_user_sockets.get(user_id, 0)
+        if count >= 3:
+            return False
+        _ws_user_sockets[user_id] = count + 1
+        return True
+
+
+async def _release_ws_user(user_id: str) -> None:
+    async with _ws_state_lock:
+        count = _ws_user_sockets.get(user_id, 0) - 1
+        if count <= 0:
+            _ws_user_sockets.pop(user_id, None)
+        else:
+            _ws_user_sockets[user_id] = count
+
+
 def _ensure_verified_if_doctor(current_user: dict) -> None:
     """Unverified/rejected doctors must not read or write consultation data."""
     if current_user.get("role") != "doctor":
@@ -233,16 +289,14 @@ async def create_consultation(
     if req.channel == "chat":
         patient = db.query(Patient).filter(Patient.id == current_user["user_id"]).first()
         patient_name = patient.name if patient else "A patient"
-        await send_queue_notification(
-            doctor_id=req.doctor_id,
-            patient_name=patient_name,
-        )
+        asyncio.create_task(send_queue_notification(doctor_id=req.doctor_id, patient_name=patient_name))
 
     return ConsultationResponse(consultation_id=new_consultation.id)
 
 
 @router.get("/consultations", response_model=ConsultationHistoryResponse)
-async def list_consultations(
+def list_consultations(
+    limit: int = Query(100, ge=1, le=500),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -263,7 +317,7 @@ async def list_consultations(
             db.query(Consultation)
             .filter(Consultation.patient_id == user_id)
             .order_by(Consultation.started_at.desc())
-            .limit(100)
+            .limit(limit)
             .all()
         )
     elif role == "doctor":
@@ -271,7 +325,7 @@ async def list_consultations(
             db.query(Consultation)
             .filter(Consultation.doctor_id == user_id)
             .order_by(Consultation.started_at.desc())
-            .limit(100)
+            .limit(limit)
             .all()
         )
     else:
@@ -284,15 +338,20 @@ async def list_consultations(
     for consult in consultations:
         peer_name = "Unknown"
         peer_specialty = None
+        peer_id = None
+        peer_verified = False
 
         if role == "patient":
             doctor = db.query(Doctor).filter(Doctor.id == consult.doctor_id).first()
             if doctor:
+                peer_id = doctor.id
                 peer_name = doctor.name
                 peer_specialty = doctor.specialty
+                peer_verified = doctor.verification_status == "verified"
         else:
             patient = db.query(Patient).filter(Patient.id == consult.patient_id).first()
             if patient:
+                peer_id = patient.id
                 peer_name = patient.name
 
         risk_level = None
@@ -310,8 +369,10 @@ async def list_consultations(
             ConsultationSummary(
                 consultation_id=consult.id,
                 role=role,
+                peer_id=peer_id,
                 peer_name=peer_name,
                 peer_specialty=peer_specialty,
+                peer_verified=peer_verified,
                 channel=consult.channel,
                 status=consult.status,
                 started_at=consult.started_at,
@@ -385,35 +446,59 @@ async def upload_attachment(
             detail=f"Attachment exceeds the {settings.MAX_UPLOAD_MB} MB limit",
         )
 
-    chunks = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > max_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"Attachment exceeds the {settings.MAX_UPLOAD_MB} MB limit",
-            )
-        chunks.append(chunk)
-    data = b"".join(chunks)
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
-
     original_name = Path(file.filename or "attachment").name
-    stored_name = f"{uuid.uuid4().hex}_{original_name}"
-    destination = _attachment_dir(consultation_id) / stored_name
-    destination.write_bytes(data)
+    suffix = Path(original_name).suffix.lower()
+    allowed_suffixes = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".m4a", ".aac", ".mp3", ".wav", ".ogg", ".opus", ".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".csv", ".rtf", ".odt", ".ods", ".odp"}
+    if suffix not in allowed_suffixes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported file type")
 
+    directory = _attachment_dir(consultation_id)
+    existing = [path for path in directory.iterdir() if path.is_file()]
+    existing_bytes = sum(path.stat().st_size for path in existing)
+    if len(existing) >= 200 or existing_bytes + (declared_size or 0) > 500 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Consultation attachment storage limit reached")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(original_name).stem).strip("._") or "attachment"
+    stored_name = f"{uuid.uuid4().hex}_{safe_stem}{suffix}"
+    destination = directory / stored_name
+    temp_path = directory / f".uploading-{uuid.uuid4().hex}"
+    total = 0
+    try:
+        with temp_path.open("wb") as handle:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=f"Attachment exceeds the {settings.MAX_UPLOAD_MB} MB limit")
+                handle.write(chunk)
+        if total == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
+        # Lightweight signature checks for high-risk image/pdf spoofing.
+        header = temp_path.read_bytes()[:16]
+        if suffix == ".png" and not header.startswith(bytes([137]) + b"PNG"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File content does not match its extension")
+        if suffix in {".jpg", ".jpeg"} and not header.startswith(bytes([255, 216, 255])):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File content does not match its extension")
+        if suffix == ".gif" and not (header.startswith(b"GIF87a") or header.startswith(b"GIF89a")):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File content does not match its extension")
+        if suffix == ".pdf" and not header.startswith(b"%PDF"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File content does not match its extension")
+        temp_path.replace(destination)
+    except BaseException:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
     relative_path = f"chat_attachments/{consultation_id}/{stored_name}"
     return AttachmentUploadResponse(
         file_path=relative_path,
         file_name=original_name,
-        message_type=_attachment_type(file.content_type or "", original_name),
+        message_type=_attachment_type("", original_name),
         content_type=file.content_type,
-        size_bytes=len(data),
+        size_bytes=total,
     )
 
 
@@ -448,7 +533,7 @@ async def download_attachment(
 
 
 @router.get("/consultations/{consultation_id}/messages", response_model=ChatMessageListResponse)
-async def get_messages(
+def get_messages(
     consultation_id: str,
     before: Optional[str] = Query(
         None,
@@ -459,6 +544,7 @@ async def get_messages(
         ),
     ),
     limit: int = Query(50, ge=1, le=100),
+    since: Optional[str] = Query(None, description="ISO timestamp; return messages strictly after it (reconnect catch-up)"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -482,6 +568,18 @@ async def get_messages(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this consultation")
 
     query = db.query(ChatMessage).filter(ChatMessage.consultation_id == consultation_id)
+
+    if since:
+        from datetime import datetime, timezone
+        try:
+            since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid since timestamp")
+        if since_dt.tzinfo is not None:
+            since_dt = since_dt.astimezone(timezone.utc).replace(tzinfo=None)
+        query = query.filter(ChatMessage.timestamp > since_dt)
+        messages = query.order_by(ChatMessage.timestamp.asc()).limit(limit).all()
+        return ChatMessageListResponse(messages=[ChatMessageOut(id=m.id, consultation_id=m.consultation_id, sender_role=m.sender_role, message_type=m.message_type, text=m.text, file_path=m.file_path, timestamp=m.timestamp) for m in messages])
 
     if before:
         # Cursor-based: find the reference message's timestamp, then return messages before it
@@ -524,7 +622,7 @@ async def get_messages(
 
 
 @router.get("/doctor/queue", response_model=List[PatientQueueItem])
-async def get_doctor_queue(
+def get_doctor_queue(
     current_user: dict = Depends(require_doctor),
     db: Session = Depends(get_db),
 ):
@@ -680,10 +778,16 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
     """
     await websocket.accept()
     token = websocket.query_params.get("token")
+    ws_user_registered = False
+    ws_user_id_for_cleanup = None
 
     try:
         if not token:
-            first_msg = await websocket.receive_text()
+            try:
+                first_msg = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+            except TimeoutError:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             try:
                 data = json.loads(first_msg)
                 token = data.get("token")
@@ -735,16 +839,23 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
             doctor = db.query(Doctor).filter(Doctor.id == doctor_id).first()
             patient_name = patient.name if patient else "Patient"
             doctor_name = doctor.name if doctor else "Doctor"
+            ws_user_id_for_cleanup = user_id
             bind = db.get_bind()
         finally:
             db.close()
 
         MessageSession = sessionmaker(bind=bind, autoflush=False)
 
+        if not await _acquire_ws_user(user_id):
+            await websocket.send_json({"error": "too_many_connections"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        ws_user_registered = True
         await manager.connect(consultation_id, websocket)
         logger.info(f"[WS] {role} {user_id} connected to consultation {consultation_id}")
 
-        recent_messages = deque(maxlen=10)
+        bucket_key = f"{consultation_id}:{user_id}"
+        recent_messages = _ws_user_buckets.setdefault(bucket_key, deque())
         while True:
             raw_text = await websocket.receive_text()
             if len(raw_text) > 16_384:
@@ -798,32 +909,22 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
                     await websocket.send_json({"error": "attachment_not_found"})
                     continue
 
-            # Persist each message in a short-lived session.
+            # Re-check token expiry and consultation/doctor state per message.
             try:
-                with MessageSession() as msg_db:
-                    chat_msg = ChatMessage(
-                        consultation_id=consultation_id,
-                        sender_role=role,
-                        message_type=msg_in.type,
-                        text=msg_in.content if msg_in.type == "text" else None,
-                        file_path=(
-                            msg_in.content
-                            if msg_in.type in ["voice", "image", "document"]
-                            else None
-                        ),
-                    )
-                    msg_db.add(chat_msg)
-                    msg_db.commit()
-                    msg_db.refresh(chat_msg)
-                    broadcast_payload = {
-                        "id": chat_msg.id,
-                        "consultation_id": consultation_id,
-                        "sender_role": role,
-                        "message_type": msg_in.type,
-                        "text": chat_msg.text,
-                        "file_path": chat_msg.file_path,
-                        "timestamp": chat_msg.timestamp.isoformat(),
-                    }
+                verify_token(token)
+            except Exception:
+                await websocket.send_json({"error": "session_expired"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
+            # Persist in a threadpool so sync SQLAlchemy does not block the loop.
+            try:
+                broadcast_payload = await asyncio.to_thread(
+                    _persist_ws_message_sync, bind, consultation_id, role, user_id, msg_in.type, msg_in.content
+                )
+            except PermissionError:
+                await websocket.send_json({"error": "consultation_closed"})
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             except Exception:
                 logger.exception("Could not persist chat message")
                 await websocket.send_json({"error": "message_not_saved"})
@@ -837,21 +938,16 @@ async def websocket_chat(websocket: WebSocket, consultation_id: str, db: Session
                 else f"[{msg_in.type} message]"
             )
             if role == "patient":
-                await send_new_message_notification(
-                    doctor_id=doctor_id,
-                    patient_name=patient_name,
-                    preview=preview,
-                )
+                asyncio.create_task(send_new_message_notification(doctor_id=doctor_id, patient_name="", preview=""))
             elif role == "doctor":
-                await send_doctor_responded_notification(
-                    patient_id=patient_id,
-                    doctor_name=doctor_name,
-                    preview=preview,
-                )
+                asyncio.create_task(send_doctor_responded_notification(patient_id=patient_id, doctor_name="", preview=""))
 
     except WebSocketDisconnect:
         await manager.disconnect(consultation_id, websocket)
         logger.info(f"[WS] Client disconnected from {consultation_id}")
     except Exception as e:
-        logger.error(f"WebSocket error in {consultation_id}: {e}")
+        logger.error(f"WebSocket error in {consultation_id}: {type(e).__name__}")
         await manager.disconnect(consultation_id, websocket)
+    finally:
+        if ws_user_registered and ws_user_id_for_cleanup:
+            await _release_ws_user(ws_user_id_for_cleanup)

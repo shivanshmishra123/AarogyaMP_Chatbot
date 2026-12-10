@@ -99,7 +99,7 @@ class PatientQueueScreen extends ConsumerStatefulWidget {
 }
 
 class _PatientQueueScreenState extends ConsumerState<PatientQueueScreen> {
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   List<PatientQueueItem> _liveQueue = [];
   bool _isLoading = false;
@@ -556,72 +556,95 @@ class _LiveQueueCard extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 // Patient Detail Screen (doctor role)
 // ─────────────────────────────────────────────────────────────────────────────
-class PatientDetailScreen extends ConsumerWidget {
-  final String patientId; // In live mode = consultation_id
-  final Object? extra;    // _MockPatient (mock) or PatientQueueItem (live)
+class PatientDetailScreen extends ConsumerStatefulWidget {
+  final String patientId;
+  final Object? extra;
 
-  const PatientDetailScreen({
-    super.key,
-    required this.patientId,
-    this.extra,
-  });
+  const PatientDetailScreen({super.key, required this.patientId, this.extra});
 
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  @override
+  ConsumerState<PatientDetailScreen> createState() => _PatientDetailScreenState();
+}
 
-  Future<void> _markResolved(
-    BuildContext context,
-    WidgetRef ref,
-    String consultationId,
-  ) async {
+class _PatientDetailScreenState extends ConsumerState<PatientDetailScreen> {
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
+  late Future<PatientQueueItem?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _loadItem();
+  }
+
+  Future<PatientQueueItem?> _loadItem() async {
+    if (widget.extra is PatientQueueItem) return widget.extra as PatientQueueItem;
+    if (_useMocks) return null;
+    final dio = ref.read(dioProvider);
+    final response = await dio.get(Endpoints.doctorQueue);
+    final list = (response.data as List).map((e) => PatientQueueItem.fromJson(e as Map<String, dynamic>)).toList();
+    for (final item in list) {
+      if (item.consultationId == widget.patientId) return item;
+    }
+    return null;
+  }
+
+  Future<void> _markResolved(String consultationId) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Mark consultation resolved?'),
-        content: const Text(
-          'This closes the chat thread for both you and the patient.',
-        ),
+        content: const Text('This closes the chat thread for both you and the patient.'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Mark Resolved'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Mark Resolved')),
         ],
       ),
     );
-    if (confirmed != true || !context.mounted) return;
-
+    if (confirmed != true || !mounted) return;
     try {
-      await ref
-          .read(consultationServiceProvider)
-          .closeConsultation(consultationId);
-      if (!context.mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Consultation marked resolved.')),
-      );
-      context.pop();
+      await ref.read(consultationServiceProvider).closeConsultation(consultationId);
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Consultation marked resolved.')));
+      if (context.canPop()) context.pop();
     } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Could not close the consultation.')),
-      );
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Could not close the consultation.')));
     }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (_useMocks) return _buildMockDetail(context, ref);
-    return _buildLiveDetail(context, ref);
+  Widget build(BuildContext context) {
+    if (_useMocks) return _buildMockDetail();
+    return FutureBuilder<PatientQueueItem?>(
+      future: _future,
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) return const Scaffold(body: Center(child: CircularProgressIndicator(color: AppColors.primary)));
+        if (snap.hasError || snap.data == null) {
+          return Scaffold(
+            appBar: AppBar(leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } })),
+            body: Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Text(snap.hasError ? 'Could not load patient details.' : 'Patient data not found.'), const SizedBox(height: 12), OutlinedButton.icon(onPressed: () => setState(() => _future = _loadItem()), icon: const Icon(Icons.refresh_rounded), label: const Text('Retry'))])),
+          );
+        }
+        final item = snap.data!;
+        return _DetailScaffold(
+          title: item.patientName,
+          riskLevel: item.riskLevel,
+          timeLabel: item.timeAgoText,
+          symptoms: item.symptomSummary,
+          vitals: item.vitals?.summaryText,
+          possibleConditions: item.possibleConditions?.map((c) => '${c.name} (${c.likelihood})').toList(),
+          recommendation: item.recommendationText,
+          recommendedSpecialty: item.recommendedSpecialty,
+          aiStatus: item.aiStatus,
+          onClose: () => _markResolved(item.consultationId),
+          onChat: () => context.push(Routes.chat.replaceAll(':consultationId', item.consultationId), extra: {'doctorName': item.patientName, 'doctorId': 'live'}),
+        );
+      },
+    );
   }
 
-  Widget _buildMockDetail(BuildContext context, WidgetRef ref) {
-    final p = extra is _MockPatient
-        ? extra as _MockPatient
-        : _mockPatients.firstWhere((x) => x.id == patientId,
-            orElse: () => _mockPatients.first);
+  Widget _buildMockDetail() {
+    final p = widget.extra is _MockPatient ? widget.extra as _MockPatient : _mockPatients.firstWhere((x) => x.id == widget.patientId, orElse: () => _mockPatients.first);
     return _DetailScaffold(
       title: p.name,
       riskLevel: p.riskLevel,
@@ -630,42 +653,10 @@ class PatientDetailScreen extends ConsumerWidget {
       vitals: p.vitals,
       possibleConditions: p.possibleConditions,
       recommendation: p.recommendation,
-      onChat: () => context.push(
-        Routes.chat.replaceAll(':consultationId', 'mock-consult-${p.id}'),
-        extra: {'doctorName': ref.read(authProvider).name ?? 'Doctor', 'doctorId': 'mock-doc'},
-      ),
-    );
-  }
-
-  Widget _buildLiveDetail(BuildContext context, WidgetRef ref) {
-    if (extra is! PatientQueueItem) {
-      return Scaffold(
-        appBar: AppBar(leading: BackButton(onPressed: () => context.pop())),
-        body: const Center(child: Text('Patient data not found.')),
-      );
-    }
-    final item = extra as PatientQueueItem;
-    return _DetailScaffold(
-      title: item.patientName,
-      riskLevel: item.riskLevel,
-      timeLabel: item.timeAgoText,
-      symptoms: item.symptomSummary,
-      vitals: item.vitals?.summaryText, // Populated from PatientQueueItem vitals
-      possibleConditions: item.possibleConditions
-          ?.map((c) => '${c.name} (${c.likelihood})')
-          .toList(),
-      recommendation: item.recommendationText,
-      recommendedSpecialty: item.recommendedSpecialty,
-      aiStatus: item.aiStatus,
-      onClose: () => _markResolved(context, ref, item.consultationId),
-      onChat: () => context.push(
-        Routes.chat.replaceAll(':consultationId', item.consultationId),
-        extra: {'doctorName': item.patientName, 'doctorId': 'live'},
-      ),
+      onChat: () => context.push(Routes.chat.replaceAll(':consultationId', 'mock-consult-${p.id}'), extra: {'doctorName': ref.read(authProvider).name ?? 'Doctor', 'doctorId': 'mock-doc'}),
     );
   }
 }
-
 class _DetailScaffold extends StatelessWidget {
   final String title;
   final String? riskLevel;
@@ -699,7 +690,7 @@ class _DetailScaffold extends StatelessWidget {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: Text(title),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -872,7 +863,12 @@ class PendingVerificationScreen extends ConsumerWidget {
   const PendingVerificationScreen({super.key});
 
   Future<void> _checkStatus(BuildContext context, WidgetRef ref) async {
-    await ref.read(authProvider.notifier).refreshProfile();
+    try {
+      await ref.read(authProvider.notifier).refreshProfile();
+    } catch (_) {
+      if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Could not check verification status. Try again.')));
+      return;
+    }
     if (!context.mounted) return;
     if (ref.read(authProvider).isDoctorVerified) {
       context.go(Routes.doctorQueue);
@@ -955,7 +951,7 @@ class ConsultationHistoryScreen extends StatelessWidget {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Consultation History'),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
       ),
       body: const SafeArea(
         child: Center(

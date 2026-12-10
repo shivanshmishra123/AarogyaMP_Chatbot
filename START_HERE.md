@@ -52,7 +52,7 @@ L4/A10 or better.
 Benchmark on the real server:
 
 ```bash
-PYTHONPATH=server .venv/bin/python -m server.scripts.benchmark_ollama \
+PYTHONPATH=server ./server/.venv/bin/python -m server.scripts.benchmark_ollama \
   --model gemma3:4b --runs 5
 ```
 
@@ -77,8 +77,8 @@ use the laptop's LAN IP (`http://192.168.x.x:8000` / `ws://...`).
 
 Only after `--demo`:
 
-- Doctor phone: `9876543210`, password: `Doctor@123`
-- Doctor phone: `9876543211`, password: `Doctor@123`
+- Doctor phone: `9000000001`, password: `Doctor@123`
+- Doctor phone: `9000000002`, password: `Doctor@123`
 - Patient: register any 10-digit phone.
 
 These are synthetic demo records, never production data.
@@ -98,11 +98,11 @@ These are synthetic demo records, never production data.
 ## 6. Verification
 
 ```bash
-PYTHONPATH=server:. .venv/bin/python -m pytest server/tests -q
+PYTHONPATH=server:. ./server/.venv/bin/python -m pytest server/tests -q
 cd app && flutter analyze && flutter test
 ```
 
-Current baseline: **100 backend tests, 19 Flutter tests, analyze clean**.
+Current baseline: **103 backend tests, 19 Flutter tests, analyze clean**.
 
 ## 7. Before real patients
 

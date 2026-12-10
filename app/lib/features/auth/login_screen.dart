@@ -26,7 +26,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _obscurePassword = true;
   bool _isLoading = false;
 
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   @override
   void dispose() {
@@ -246,7 +246,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   textInputAction: TextInputAction.next,
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(10),
+                    LengthLimitingTextInputFormatter(13),
                   ],
                   decoration: const InputDecoration(
                     labelText: 'Phone Number',
@@ -257,8 +257,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     if (v == null || v.trim().isEmpty) {
                       return 'Please enter your phone number';
                     }
-                    if (!_useMocks && v.trim().length != 10) {
-                      return 'Phone number must be exactly 10 digits';
+                    if (!_useMocks) {
+                      var digits = v.replaceAll(RegExp(r'\D'), '');
+                      if (digits.length == 12 && digits.startsWith('91')) digits = digits.substring(2);
+                      if (digits.length == 11 && digits.startsWith('0')) digits = digits.substring(1);
+                      if (digits.length != 10) return 'Phone number must be exactly 10 digits';
                     }
                     return null;
                   },

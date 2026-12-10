@@ -135,7 +135,7 @@ else
 fi
 
 # ── Start ─────────────────────────────────────────────────────────────────────
-docker compose "${COMPOSE_FILES[@]}" up -d
+docker compose "${COMPOSE_FILES[@]}" up -d --build
 
 if [[ "$SEED_DEMO" == "1" ]]; then
   echo "Seeding synthetic demo doctors..."
@@ -161,6 +161,6 @@ echo "First run downloads the model; watch it with:"
 echo "  docker compose ${COMPOSE_FILES[*]} logs -f ollama-pull"
 echo
 echo "Benchmark it with:"
-echo "  PYTHONPATH=server .venv/bin/python -m server.scripts.benchmark_ollama --model $MODEL --runs 5"
+echo "  PYTHONPATH=server ./server/.venv/bin/python -m server.scripts.benchmark_ollama --model $MODEL --runs 5"
 echo
 echo "Stop with: ./stop.sh"

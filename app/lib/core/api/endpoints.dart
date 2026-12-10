@@ -11,6 +11,7 @@ class Endpoints {
   static const String login = '/api/auth/login';
   static const String me = '/api/auth/me';
   static const String refresh = '/api/auth/refresh';
+  static const String logout = '/api/auth/logout';
 
   // Assessments
   static const String submitAssessment = '/api/assessments';
@@ -35,17 +36,10 @@ class Endpoints {
   // Doctor role
   static const String doctorQueue = '/api/doctor/queue';
 
-  // Admin
-  static String verifyDoctor(String doctorId) =>
-      '/api/admin/doctors/$doctorId/verify';
-
   // Notifications
   static const String notificationTopic = '/api/notifications/topic';
 
   // WebSocket — note: uses WS_BASE_URL, not API_BASE_URL
   static String chatWs(String consultationId) =>
       '/ws/chat/$consultationId';
-
-  // Health
-  static const String health = '/health';
 }

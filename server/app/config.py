@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://aarogya:aarogya@localhost:5432/aarogyamp"
 
     # JWT
-    JWT_SECRET: str = "changeme"
+    JWT_SECRET: str = ""
     JWT_ACCESS_EXPIRE_MINUTES: int = 30
     JWT_REFRESH_EXPIRE_DAYS: int = 14
 
@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     FCM_SERVER_KEY: str = ""
 
     # Ops
-    ADMIN_OPS_TOKEN: str = "changeme"
+    ADMIN_OPS_TOKEN: str = ""
 
     class Config:
         env_file = _ENV_PATH
@@ -76,11 +76,13 @@ class Settings(BaseSettings):
         if not self.LLM_MODEL:
             self.LLM_MODEL = self.OLLAMA_MODEL
         env = (self.ENVIRONMENT or "development").lower()
-        if env in {"development", "test"}:
-            if self.JWT_SECRET in _PLACEHOLDER_SECRETS:
-                logger.warning(
-                    "JWT_SECRET is a placeholder. Do not expose this server outside local development."
-                )
+        if env == "test":
+            return self
+        if env == "development":
+            if self.JWT_SECRET in _PLACEHOLDER_SECRETS or len(self.JWT_SECRET) < 32:
+                logger.warning("JWT_SECRET is missing/placeholder/short. Safe only for local development; set a 32+ character secret and ENVIRONMENT=production for deployment.")
+            if self.ADMIN_OPS_TOKEN in _PLACEHOLDER_SECRETS or len(self.ADMIN_OPS_TOKEN) < 32:
+                logger.warning("ADMIN_OPS_TOKEN is missing/placeholder/short. Safe only for local development.")
             return self
 
         problems = []
@@ -92,6 +94,8 @@ class Settings(BaseSettings):
             problems.append("JWT_SECRET and ADMIN_OPS_TOKEN must differ")
         if self.NOTIFY_HMAC_KEY and len(self.NOTIFY_HMAC_KEY) < 32:
             problems.append("NOTIFY_HMAC_KEY must be at least 32 characters when set")
+        if self.CORS_ORIGINS.strip() == "*":
+            problems.append("CORS_ORIGINS must not be '*' outside development/test")
         if problems:
             raise ValueError("; ".join(problems))
         return self

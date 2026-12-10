@@ -1,5 +1,5 @@
 // AarogyaMP — Chat Screen (M2 — Person C)
-// USE_MOCKS=true  → simulated delay + canned response (unchanged from M1 UI)
+// USE_MOCKS=true  → local-only messages (no simulated doctor reply)
 // USE_MOCKS=false → real WebSocket via ChatService + ConsultationService history
 //
 // Flow (live):
@@ -10,6 +10,7 @@
 //   5. User sends → ChatService.sendText()
 //   6. dispose → ChatService.disconnect()
 import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -51,7 +52,7 @@ class ChatScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatScreenState extends ConsumerState<ChatScreen> {
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
@@ -75,6 +76,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   FlutterSoundRecorder? _recorder;
   FlutterSoundPlayer? _player;
   Timer? _recordTimer;
+  Timer? _elapsedTimer;
+  String? _pendingVoicePath;
+  int _pendingVoiceSeconds = 0;
   late final ChatService _chatService;
 
   @override
@@ -87,6 +91,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     _chatService = ChatService(
       ref.read(consultationServiceProvider),
       kWsBaseUrl,
+      tokenProvider: () =>
+          ref.read(sharedPreferencesProvider).getString('auth_access_token') ??
+          ref.read(authProvider).accessToken,
     );
     _loadCachedMessages();
     final docName = widget.doctorName ?? 'Doctor';
@@ -174,6 +181,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       case ChatHistoryLoaded(:final messages):
         var changed = false;
         setState(() {
+          DateTime? serverMax;
+          for (final m in messages) {
+            if (serverMax == null || m.timestamp.isAfter(serverMax)) serverMax = m.timestamp;
+          }
+          final beforeCount = _messages.length;
+          _messages.removeWhere((m) => m.id.startsWith('msg-') && m.id != _lastPendingMessageId && (serverMax == null || !m.timestamp.isAfter(serverMax)));
+          changed = _messages.length != beforeCount;
           for (final msg in messages) {
             changed = _upsertServerMessage(msg) || changed;
           }
@@ -200,7 +214,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       case ChatConnectionStatus(:final connected, :final error):
         setState(() {
           _wsConnected = connected;
-          _wsError = error;
+          _wsError = error == null
+              ? null
+              : (error.contains('SocketException') || error.contains('WebSocketChannelException') || error.contains('Connection failed')
+                  ? 'Connection lost. Reconnecting…'
+                  : error);
           if (connected) _isHistoryLoaded = true;
           if (error != null && error.toLowerCase().contains('closed')) {
             _serverClosed = true;
@@ -236,6 +254,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// while the server echoes the persisted message with a UUID. Match on
   /// sender + text + a short time window and replace the optimistic copy.
   bool _upsertServerMessage(ChatMessageModel message) {
+    if (message.filePath != null) {
+      final byFile = _messages.indexWhere((m) => m.filePath == message.filePath && m.senderRole == message.senderRole);
+      if (byFile != -1) {
+        final replacedId = _messages[byFile].id;
+        _messages[byFile] = message;
+        if (_lastPendingMessageId == replacedId) _lastPendingMessageId = null;
+        return true;
+      }
+    }
     final optimisticIndex = _messages.indexWhere(
       (m) =>
           m.id.startsWith('msg-') &&
@@ -260,6 +287,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   void dispose() {
     _eventSub?.cancel();
     _recordTimer?.cancel();
+    _elapsedTimer?.cancel();
     if (_isRecording) {
       _recorder?.stopRecorder().catchError((_) => null);
     }
@@ -283,8 +311,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final text = _controller.text.trim();
     if (text.isEmpty || _isSending) return;
     if (!_useMocks && !_wsConnected) {
-      _snack('Not connected. Reconnecting before sending.');
-      return;
+      _connectLive();
+      _snack('Not connected — message queued and will send on reconnect.');
     }
     setState(() => _isSending = true);
     _controller.clear();
@@ -392,7 +420,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       );
       final picked = result?.files.single;
       final path = picked?.path;
-      if (picked == null || path == null) return;
+      if (picked == null) return;
+      if (path == null) {
+        _snack('This file cannot be sent from this platform.');
+        return;
+      }
       await _sendAttachment(path, picked.name, _guessAttachmentType(picked.name));
     } catch (_) {
       _snack('Could not pick a file.');
@@ -412,10 +444,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     String fallbackType,
   ) async {
     if (!mounted) return;
-    if (!_useMocks && !_wsConnected) {
-      _snack('Not connected. Reconnect before sending an attachment.');
-      return;
-    }
     setState(() => _isUploading = true);
     try {
       if (_useMocks) {
@@ -428,10 +456,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             fileName: fileName,
           );
       if (!mounted) return;
-      if (!_wsConnected) {
-        _snack('Attachment uploaded, but the connection dropped. Please resend.');
-        return;
-      }
+      final pending = ChatMessageModel(
+        id: 'msg-${DateTime.now().millisecondsSinceEpoch}',
+        consultationId: widget.consultationId,
+        senderRole: _myRole,
+        messageType: upload.messageType,
+        filePath: upload.filePath,
+        timestamp: DateTime.now(),
+      );
+      setState(() {
+        _messages.add(pending);
+        _lastPendingMessageId = pending.id;
+      });
+      _persistMessages();
+      _scrollToBottom();
+      if (!_wsConnected) _connectLive();
       _chatService.sendMessage(upload.messageType, upload.filePath);
     } catch (_) {
       _snack('Could not send the attachment.');
@@ -449,14 +488,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       filePath: localPath,
       timestamp: DateTime.now(),
     );
-    setState(() => _messages.add(msg));
+    setState(() {
+      _messages.add(msg);
+      _lastPendingMessageId = msg.id;
+    });
     _persistMessages();
     _scrollToBottom();
   }
 
   Future<void> _toggleRecording() async {
     if (_isRecording) {
-      await _stopRecording(send: true);
+      await _stopRecording(send: false);
       return;
     }
 
@@ -483,10 +525,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         numChannels: 1,
       );
       if (!mounted) return;
-      setState(() => _isRecording = true);
-      // Reference §14: cap voice notes at 2 minutes.
+      setState(() {
+        _isRecording = true;
+        _pendingVoicePath = null;
+        _pendingVoiceSeconds = 0;
+      });
+      _elapsedTimer?.cancel();
+      _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !_isRecording) return;
+        setState(() => _pendingVoiceSeconds++);
+      });
+      // Reference §14: cap voice notes at 2 minutes; stop for review, do not auto-send.
       _recordTimer = Timer(const Duration(minutes: 2), () {
-        if (mounted && _isRecording) _stopRecording(send: true);
+        if (mounted && _isRecording) _stopRecording(send: false);
       });
     } catch (_) {
       _snack('Could not start recording.');
@@ -496,15 +547,57 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   Future<void> _stopRecording({required bool send}) async {
     _recordTimer?.cancel();
     _recordTimer = null;
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
     String? path;
     try {
       path = await _recorder?.stopRecorder();
     } catch (_) {
       path = null;
     }
-    if (mounted) setState(() => _isRecording = false);
-    if (send && path != null) {
-      await _sendAttachment(path, path.split('/').last, 'voice');
+    if (!mounted) return;
+    if (path == null || path.isEmpty) {
+      setState(() => _isRecording = false);
+      _snack('Recording could not be saved and was not sent.');
+      return;
+    }
+    setState(() {
+      _isRecording = false;
+      _pendingVoicePath = path;
+    });
+    if (send) {
+      await _confirmSendPendingVoice();
+    }
+  }
+
+  Future<void> _confirmSendPendingVoice() async {
+    final path = _pendingVoicePath;
+    if (path == null) return;
+    setState(() => _pendingVoicePath = null);
+    await _sendAttachment(path, path.split('/').last, 'voice');
+  }
+
+  Future<void> _discardPendingVoice() async {
+    final path = _pendingVoicePath;
+    setState(() {
+      _pendingVoicePath = null;
+      _pendingVoiceSeconds = 0;
+    });
+    if (path != null) {
+      try { await File(path).delete(); } catch (_) {}
+    }
+  }
+
+  Future<void> _previewPendingVoice() async {
+    final path = _pendingVoicePath;
+    if (path == null) return;
+    try {
+      _player ??= FlutterSoundPlayer();
+      if (!_playerOpened) { await _player!.openPlayer(); _playerOpened = true; }
+      if (_player!.isPlaying) { await _player!.stopPlayer(); }
+      await _player!.startPlayer(fromURI: path);
+    } catch (_) {
+      _snack('Could not play the voice note.');
     }
   }
 
@@ -619,7 +712,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             ),
           ],
         ),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
       ),
       body: SafeArea(
         child: Column(
@@ -654,7 +747,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                       TextButton(
                         onPressed: () {
                           setState(() => _wsError = null);
-                          _connectLive();
+                          if (widget.readOnly) {
+                            _loadReadOnlyHistory();
+                          } else {
+                            _connectLive();
+                          }
                         },
                         style: TextButton.styleFrom(
                           padding: EdgeInsets.zero,
@@ -673,6 +770,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               child: _buildMessageList(),
             ),
 
+            if (_pendingVoicePath != null && !widget.readOnly && !_serverClosed)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                color: AppColors.primaryLight,
+                child: Row(
+                  children: [
+                    IconButton(onPressed: _previewPendingVoice, icon: const Icon(Icons.play_arrow_rounded, color: AppColors.primary)),
+                    Expanded(child: Text('Voice note 0:${_pendingVoiceSeconds.toString().padLeft(2, '0')} — review before sending', style: const TextStyle(fontFamily: 'NotoSans', fontSize: 12))),
+                    TextButton(onPressed: _discardPendingVoice, child: const Text('Discard')),
+                    ElevatedButton(onPressed: _confirmSendPendingVoice, child: const Text('Send')),
+                  ],
+                ),
+              ),
             // Input bar (hidden for closed/read-only transcripts)
             if (widget.readOnly || _serverClosed)
               Container(
@@ -738,6 +849,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           timestamp: m.timestamp,
           messageType: m.messageType,
           onTap: isAttachment ? () => _handleAttachmentTap(m) : null,
+          peerIsDoctor: _myRole == 'patient',
         );
       },
     );
@@ -852,6 +964,7 @@ class _InputBar extends StatelessWidget {
 }
 
 class _ChatBubble extends StatelessWidget {
+  final bool peerIsDoctor;
   final String text;
   final bool isMe;
   final DateTime timestamp;
@@ -859,6 +972,7 @@ class _ChatBubble extends StatelessWidget {
   final VoidCallback? onTap;
 
   const _ChatBubble({
+    this.peerIsDoctor = true,
     required this.text,
     required this.isMe,
     required this.timestamp,
@@ -892,7 +1006,7 @@ class _ChatBubble extends StatelessWidget {
               height: 30,
               decoration: const BoxDecoration(
                   color: AppColors.primaryLight, shape: BoxShape.circle),
-              child: const Icon(Icons.medical_services_rounded,
+              child: Icon(peerIsDoctor ? Icons.medical_services_rounded : Icons.person_rounded,
                   color: AppColors.primary, size: 16),
             ),
             const SizedBox(width: 8),

@@ -19,7 +19,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/router/app_router.dart';
 import '../../widgets/shared_widgets.dart';
 
-const bool _kUseMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+const bool _kUseMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
 String _firstInitial(String name) {
   final cleaned = name.replaceAll('Dr. ', '').trim();
@@ -163,7 +163,7 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
     'Ujjain': [23.1765, 75.7885],
   };
 
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   static const List<String> _specialties = [
     'All',
@@ -661,15 +661,11 @@ class _DoctorListScreenState extends ConsumerState<DoctorListScreen> {
                           onSelected: (_) {
                             setState(() {
                               _selectedRadiusKm = r;
-                              if (r != null && _lat == null) {
-                                // Distance filtering needs an origin. Default to
-                                // Bhopal until the patient picks a city or GPS.
-                                _lat = 23.2599;
-                                _lng = 77.4126;
-                                _cityLabel = 'Bhopal';
-                              }
                               _loadDoctors();
                             });
+                            if (r != null && _lat == null) {
+                              _chooseCity();
+                            }
                           },
                           backgroundColor: Colors.white,
                           selectedColor: AppColors.secondary,
@@ -965,7 +961,7 @@ class _DoctorCard extends ConsumerWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      doctor.hospital ?? (isHindi ? 'शासकीय स्वास्थ्य केंद्र' : 'Government Health Center'),
+                      doctor.hospital ?? '',
                       style: const TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 11,
@@ -1000,10 +996,10 @@ class _DoctorCard extends ConsumerWidget {
             const SizedBox(height: 8),
             Row(
               children: [
-                const Icon(Icons.circle, size: 8, color: AppColors.primary),
+                const Icon(Icons.schedule_rounded, size: 14, color: AppColors.primary),
                 const SizedBox(width: 6),
                 Text(
-                  isHindi ? 'आज के घंटे' : "Today's hours",
+                  isHindi ? 'आज के घंटे (सूचीबद्ध)' : 'Today (as listed)',
                   style: const TextStyle(
                     fontFamily: 'NotoSans',
                     fontSize: 11,
@@ -1135,8 +1131,23 @@ class DoctorProfileScreen extends ConsumerStatefulWidget {
 }
 
 class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
   bool _isCreatingConsult = false;
+  late Future<Doctor?> _doctorFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _doctorFuture = _loadDoctor();
+  }
+
+  @override
+  void didUpdateWidget(covariant DoctorProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.doctorId != widget.doctorId || oldWidget.doctor != widget.doctor) {
+      _doctorFuture = _loadDoctor();
+    }
+  }
 
   Future<Doctor?> _loadDoctor() async {
     if (widget.doctor != null) return widget.doctor;
@@ -1162,14 +1173,20 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<Doctor?>(
-      future: _loadDoctor(),
+      future: _doctorFuture,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const LoadingOverlay(message: 'Loading doctor profile...');
         }
+        if (snap.hasError) {
+          return Scaffold(
+            appBar: AppBar(leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } })),
+            body: Center(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [const Text('Could not load this doctor profile.'), const SizedBox(height: 12), OutlinedButton.icon(onPressed: () => setState(() => _doctorFuture = _loadDoctor()), icon: const Icon(Icons.refresh_rounded), label: const Text('Retry'))])),
+          );
+        }
         if (!snap.hasData || snap.data == null) {
           return Scaffold(
-            appBar: AppBar(leading: BackButton(onPressed: () => context.pop())),
+            appBar: AppBar(leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } })),
             body: const Center(child: Text('Doctor not found.')),
           );
         }
@@ -1177,7 +1194,7 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
         // Defense-in-depth: never show unverified profile
         if (!doc.isVerified) {
           return Scaffold(
-            appBar: AppBar(leading: BackButton(onPressed: () => context.pop())),
+            appBar: AppBar(leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } })),
             body:
                 const Center(child: Text('This doctor profile is not available.')),
           );
@@ -1192,7 +1209,7 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Doctor Profile'),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -1259,25 +1276,25 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
                     // Action buttons
                     Row(
                       children: [
-                        Expanded(
-                          child: _ContactButton(
-                            icon: Icons.call_rounded,
-                            label: 'Call',
-                            color: AppColors.primary,
-                            onTap: () async {
-                              final uri = Uri.parse('tel:${doc.phone}');
-                              if (await canLaunchUrl(uri)) {
-                                await launchUrl(uri, mode: LaunchMode.externalApplication);
-                              } else {
-                                if (!context.mounted) return;
-                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                                  const SnackBar(content: Text('Could not open the phone dialer.')),
-                                );
-                              }
-                            },
+                        if (doc.phone.isNotEmpty) ...[
+                          Expanded(
+                            child: _ContactButton(
+                              icon: Icons.call_rounded,
+                              label: 'Call',
+                              color: AppColors.primary,
+                              onTap: () async {
+                                final uri = Uri.parse('tel:${doc.phone}');
+                                if (await canLaunchUrl(uri)) {
+                                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                } else {
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('Could not open the phone dialer.')));
+                                }
+                              },
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
+                          const SizedBox(width: 12),
+                        ],
                         if (doc.email != null) ...[
                           Expanded(
                             child: _ContactButton(
@@ -1285,9 +1302,7 @@ class _DoctorProfileScreenState extends ConsumerState<DoctorProfileScreen> {
                               label: 'Email',
                               color: AppColors.secondary,
                               onTap: () async {
-                                final uri = Uri.parse(
-                                  'mailto:${doc.email}?subject=Consultation%20Request%20via%20AarogyaMP',
-                                );
+                                final uri = Uri(scheme: 'mailto', path: doc.email, queryParameters: {'subject': 'Consultation Request via AarogyaMP', 'body': 'Hello, I would like to request a consultation via AarogyaMP. My details are available in the app.'});
                                 if (await canLaunchUrl(uri)) {
                                   await launchUrl(uri, mode: LaunchMode.externalApplication);
                                 } else {

@@ -95,13 +95,24 @@ class AIAssessment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class RefreshSession(Base):
+    __tablename__ = "refresh_sessions"
+
+    jti: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class Consultation(Base):
     __tablename__ = "consultations"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     patient_id: Mapped[str] = mapped_column(String, nullable=False)
     doctor_id: Mapped[str] = mapped_column(String, nullable=False)
-    symptom_report_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    symptom_report_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     channel: Mapped[str] = mapped_column(String, nullable=False)                  # call | email | chat
     status: Mapped[str] = mapped_column(String, default="open")                   # open | closed
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -112,7 +123,7 @@ class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    consultation_id: Mapped[str] = mapped_column(String, nullable=False)
+    consultation_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
     sender_role: Mapped[str] = mapped_column(String, nullable=False)              # patient | doctor
     message_type: Mapped[str] = mapped_column(String, nullable=False)             # text | voice | image | document
     text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

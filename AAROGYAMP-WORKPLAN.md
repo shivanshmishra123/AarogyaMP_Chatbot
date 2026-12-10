@@ -259,6 +259,7 @@ doubles as `symptom_report_id` (same UUID), so existing clients can link the two
   - Flutter no longer fabricates default vitals, voice transcripts, emergency signs, facilities, ABDM/FHIR claims, patient vitals, or profile phone/verification; deep links declared; mock doctor role reachable; chat reconnect/backoff/dedupe/errors fixed; mock radius filtering implemented
   - CI runs Flutter analyze/tests; iOS/macOS permissions/entitlements fixed; docs refreshed (manual setup, persona IDs, seeded doctors, ntfy, timeouts, migrations status)
 - [x] Clinician-approved English + Hindi + Hinglish emergency keyword lists activated (2026-12-10) with regression tests; **vital-sign thresholds and combination rules still need clinical sign-off**
+- [x] Six-agent adversarial audit + fixes (2026-12-10): placeholder-secret fail-closed outside dev/test, generic ntfy bodies, WS per-message reauthorization + threadpool persistence, streaming/allowlisted attachments, emergency-before-invalid-vitals ordering, normalized/negation-aware keywords, production clinical-language gate, phone canonicalization, refresh-session revocation, Flutter live-default/role guards/chat reliability, and contract/build/CI repairs
 
 Still open / feature-sized (not part of this pass): Alembic scaffold + initial
 migration (tables still created by `init_db`), sync SQLAlchemy calls inside some

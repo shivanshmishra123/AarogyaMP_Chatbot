@@ -13,6 +13,8 @@ Person B owns this file.
 Rules are loaded from server/app/data/emergency_rules.yaml ONCE at module import
 (pure in-memory logic after that — no repeated file I/O).
 """
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -34,10 +36,37 @@ _RULES_PATH = Path(__file__).parent.parent / "data" / "emergency_rules.yaml"
 
 
 def _load_rules() -> List[dict]:
-    """Load emergency rules from YAML. Called once at import time."""
+    """Load and structurally validate emergency rules at import time."""
     with open(_RULES_PATH, encoding="utf-8") as f:
         data = yaml.safe_load(f)
-    return data.get("emergency_rules", [])
+    if not isinstance(data, dict):
+        raise ValueError("emergency_rules.yaml must contain a mapping at the top level")
+    rules = data.get("emergency_rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("emergency_rules.yaml: emergency_rules must be a list")
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("id"), str):
+            raise ValueError("emergency_rules.yaml: every rule needs a string id")
+        thresholds = rule.get("thresholds")
+        if thresholds is not None:
+            if not isinstance(thresholds, dict):
+                raise ValueError(f"emergency_rules.yaml: thresholds for {rule['id']} must be a mapping")
+            for key, value in thresholds.items():
+                if value is not None and not isinstance(value, (int, float)):
+                    raise ValueError(f"emergency_rules.yaml: threshold {key} must be numeric")
+        for field_name in ("keywords", "keywords_en_extra", "keywords_hi", "keywords_hinglish"):
+            values = rule.get(field_name)
+            if values is not None and (not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values)):
+                raise ValueError(f"emergency_rules.yaml: {field_name} must be a list of non-empty strings")
+        combinations = rule.get("combinations")
+        if combinations is not None:
+            if not isinstance(combinations, list) or not all(isinstance(c, dict) for c in combinations):
+                raise ValueError("emergency_rules.yaml: combinations must be a list of mappings")
+            for combo in combinations:
+                spec = combo.get("vitals") or combo.get("thresholds") or {}
+                if spec and not isinstance(spec, dict):
+                    raise ValueError("emergency_rules.yaml: combination vitals must be a mapping")
+    return rules
 
 
 _RULES: List[dict] = _load_rules()
@@ -100,6 +129,15 @@ def _check_vitals_critical(
         if sbp_min is not None and systolic_bp < sbp_min:
             reasons.append(f"Systolic BP {systolic_bp} mmHg below {sbp_min} mmHg")
 
+    # Diastolic BP (only evaluated when a clinician supplies thresholds)
+    if diastolic_bp is not None:
+        dbp_max = thresholds.get("diastolic_bp_max")
+        dbp_min = thresholds.get("diastolic_bp_min")
+        if dbp_max is not None and diastolic_bp > dbp_max:
+            reasons.append(f"Diastolic BP {diastolic_bp} mmHg exceeds {dbp_max} mmHg")
+        if dbp_min is not None and diastolic_bp < dbp_min:
+            reasons.append(f"Diastolic BP {diastolic_bp} mmHg below {dbp_min} mmHg")
+
     # SpO2
     if spo2_pct is not None:
         spo2_min = thresholds.get("spo2_pct_min")
@@ -114,17 +152,48 @@ def _check_vitals_critical(
     return None
 
 
+def _normalize_text(value: str) -> str:
+    """Normalize Unicode, apostrophes, hyphens, NBSPs and punctuation."""
+    text = unicodedata.normalize("NFKC", value or "")
+    for ch in ("\u2019", "\u2018", "\u02bc", "\u2032", "`"):
+        text = text.replace(ch, "'")
+    text = text.lower().replace("'", "")
+    text = re.sub(r"[^\w]+" , " ", text, flags=re.UNICODE)
+    return " ".join(text.split())
+
+
+_NEGATORS = {"not", "no", "never", "without", "denies", "denied", "deny", "nahi", "nahin"}
+
+
+def _is_negated(tokens: List[str], index: int) -> bool:
+    window = tokens[max(0, index - 6):index]
+    if any(tok in _NEGATORS for tok in window):
+        return True
+    joined = " ".join(window)
+    return "family history" in joined or joined.endswith("history of") or "history of" in joined
+
+
+def _keyword_matches(text: str, keyword: str) -> bool:
+    haystack = f" {_normalize_text(text)} "
+    needle = _normalize_text(keyword).strip()
+    if not needle:
+        return False
+    tokens = haystack.split()
+    needle_tokens = needle.split()
+    width = len(needle_tokens)
+    for i in range(len(tokens) - width + 1):
+        if tokens[i:i + width] == needle_tokens and not _is_negated(tokens, i):
+            return True
+    return False
+
+
 def _check_keyword_match(raw_text: str) -> Optional[dict]:
     """
-    EMG_KEYWORD_MATCH: check if the patient's own words contain any
-    clinician-approved emergency keywords.
-    Returns a trigger dict if ANY keyword matches, else None.
-    If keyword list is empty, no trigger fires (safe default).
+    EMG_KEYWORD_MATCH: Unicode-normalized, punctuation-tolerant matching over
+    the approved English/Hindi/Hinglish keyword lists, with simple negation
+    and family-history scope handling. No new clinical phrases are added here.
     """
     rule = _get_rule("EMG_KEYWORD_MATCH")
-    # `keywords` is the active clinician-approved list. `keywords_hi` and
-    # `keywords_en_extra` are optional extension lists that a clinician can
-    # approve and add without a code change.
     keywords: List[str] = (
         rule.get("keywords", [])
         + rule.get("keywords_en_extra", [])
@@ -133,17 +202,11 @@ def _check_keyword_match(raw_text: str) -> Optional[dict]:
     )
     if not keywords:
         return None
-
-    text_lower = raw_text.lower()
-    matched = [kw for kw in keywords if kw.lower() in text_lower]
-
+    matched = [kw for kw in keywords if _keyword_matches(raw_text, kw)]
     if matched:
         return {
             "rule_id": "EMG_KEYWORD_MATCH",
-            "description": (
-                "Patient description matches emergency keywords: "
-                + ", ".join(matched)
-            ),
+            "description": "Patient description matches emergency keywords: " + ", ".join(matched),
         }
     return None
 
@@ -157,18 +220,63 @@ def _check_combination(
     spo2_pct: Optional[int],
 ) -> Optional[dict]:
     """
-    EMG_COMBINATION: check if a specific combination of symptoms + vitals
-    meets an emergency pattern defined by a clinician.
-    Returns a trigger dict if any combination matches, else None.
-    If combinations list is empty, no trigger fires (safe default).
+    EMG_COMBINATION evaluator (no clinical values invented here).
+
+    Supported YAML shape per combination:
+      - description: str
+      - keywords: [all must appear]  (aliases: all_keywords)
+      - any_keywords: [any one may appear]
+      - vitals: {field_lt|field_lte|field_gt|field_gte|field_min|field_max|field: number}
+    A combination with no keyword/vital constraints never fires.
     """
     rule = _get_rule("EMG_COMBINATION")
-    combinations: List[dict] = rule.get("combinations", [])
+    combinations: List[dict] = rule.get("combinations", []) or []
     if not combinations:
         return None
-
-    # Combination logic will be implemented once a clinician defines
-    # the specific patterns. Structure is ready to receive them.
+    values = {
+        "temperature_f": temperature_f,
+        "heart_rate_bpm": heart_rate_bpm,
+        "systolic_bp": systolic_bp,
+        "diastolic_bp": diastolic_bp,
+        "spo2_pct": spo2_pct,
+    }
+    normalized = _normalize_text(raw_text)
+    for combo in combinations:
+        if not isinstance(combo, dict):
+            continue
+        required = combo.get("keywords") or combo.get("all_keywords") or []
+        alternatives = combo.get("any_keywords") or []
+        if not isinstance(required, list) or not isinstance(alternatives, list):
+            continue
+        if required and not all(_keyword_matches(normalized, str(k)) for k in required):
+            continue
+        if alternatives and not any(_keyword_matches(normalized, str(k)) for k in alternatives):
+            continue
+        spec = combo.get("vitals") or combo.get("thresholds") or {}
+        if not isinstance(spec, dict):
+            continue
+        ok = True
+        for key, expected in spec.items():
+            field_name = key
+            op = "eq"
+            for suffix, operator in (("_lte","<="),("_lt","<"),("_gte",">="),("_gt",">"),("_min",">="),("_max","<=")):
+                if key.endswith(suffix):
+                    field_name = key[: -len(suffix)]
+                    op = operator
+                    break
+            actual = values.get(field_name)
+            if actual is None or not isinstance(expected, (int, float)):
+                ok = False
+                break
+            if op == "<" and not actual < expected: ok = False
+            elif op == "<=" and not actual <= expected: ok = False
+            elif op == ">" and not actual > expected: ok = False
+            elif op == ">=" and not actual >= expected: ok = False
+            elif op == "eq" and not actual == expected: ok = False
+            if not ok:
+                break
+        if ok and (required or alternatives or spec):
+            return {"rule_id": "EMG_COMBINATION", "description": str(combo.get("description") or "Emergency combination pattern matched")}
     return None
 
 

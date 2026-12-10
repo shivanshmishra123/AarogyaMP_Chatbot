@@ -48,6 +48,7 @@ async def lifespan(app: FastAPI):
 
 
 # ── App factory ────────────────────────────────────────────────────────────────
+_is_prod = settings.ENVIRONMENT.lower() not in {'development', 'test'}
 app = FastAPI(
     title="AarogyaMP API",
     description=(
@@ -57,6 +58,9 @@ app = FastAPI(
     ),
     version="0.3.0",
     lifespan=lifespan,
+    docs_url=None if _is_prod else '/docs',
+    redoc_url=None if _is_prod else '/redoc',
+    openapi_url=None if _is_prod else '/openapi.json',
 )
 
 # ── CORS ───────────────────────────────────────────────────────────────────────
@@ -67,6 +71,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    raw_len = request.headers.get("content-length")
+    if raw_len:
+        try:
+            size = int(raw_len)
+        except ValueError:
+            size = 0
+        is_upload = "/attachments" in request.url.path and request.method == "POST"
+        limit = (settings.MAX_UPLOAD_MB + 1) * 1024 * 1024 if is_upload else 1024 * 1024
+        if size > limit:
+            return JSONResponse(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, content={"detail": "Request body too large", "error": {"code": "PAYLOAD_TOO_LARGE", "message": "Request body too large", "status_code": 413}})
+    return await call_next(request)
 
 
 # ── Structured Error Handlers (Milestone 3) ────────────────────────────────────
@@ -107,7 +126,16 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     """
     Structured validation error handler with field breakdown for client apps.
     """
-    errors = exc.errors()
+    def _safe(value):
+        if isinstance(value, dict):
+            return {str(k): _safe(v) for k, v in value.items() if k != "ctx"}
+        if isinstance(value, (list, tuple)):
+            return [_safe(v) for v in value]
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        return str(value)
+
+    errors = _safe(exc.errors())
     field_errors = [
         {
             "field": ".".join(str(loc) for loc in err.get("loc", [])),

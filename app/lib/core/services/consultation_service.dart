@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../api/api_client.dart';
 import '../models/consultation_model.dart';
 import '../api/endpoints.dart';
+import '../providers/auth_provider.dart';
 
 /// Mirrors ChatMessageOut schema (FROZEN §11).
 class ChatMessageModel {
@@ -63,11 +64,15 @@ class AttachmentUpload {
   final String filePath;
   final String fileName;
   final String messageType;
+  final String? contentType;
+  final int? sizeBytes;
 
   const AttachmentUpload({
     required this.filePath,
     required this.fileName,
     required this.messageType,
+    this.contentType,
+    this.sizeBytes,
   });
 
   factory AttachmentUpload.fromJson(Map<String, dynamic> json) =>
@@ -75,6 +80,8 @@ class AttachmentUpload {
         filePath: json['file_path'] as String,
         fileName: json['file_name'] as String,
         messageType: json['message_type'] as String,
+        contentType: json['content_type'] as String?,
+        sizeBytes: json['size_bytes'] as int?,
       );
 }
 
@@ -103,12 +110,14 @@ class ConsultationService {
     String consultationId, {
     int limit = 50,
     String? before,
+    DateTime? since,
   }) async {
     final response = await _dio.get(
       Endpoints.getMessages(consultationId),
       queryParameters: {
         'limit': limit,
         if (before != null) 'before': before,
+        if (since != null) 'since': since.toUtc().toIso8601String(),
       },
     );
     return (response.data['messages'] as List)
@@ -155,8 +164,8 @@ class ConsultationService {
   }
 
   /// GET /api/consultations — server-side history for the current role.
-  Future<List<ConsultationSummary>> getHistory() async {
-    final response = await _dio.get(Endpoints.listConsultations);
+  Future<List<ConsultationSummary>> getHistory({int limit = 500}) async {
+    final response = await _dio.get(Endpoints.listConsultations, queryParameters: {'limit': limit});
     final list = (response.data['consultations'] as List?) ?? [];
     return list
         .map((e) => ConsultationSummary.fromJson(
@@ -170,8 +179,12 @@ final consultationServiceProvider = Provider<ConsultationService>((ref) {
   return ConsultationService(ref.watch(dioProvider));
 });
 
-/// Server-side history; only watched in live mode.
+/// Server-side history; keyed to the signed-in user so an account switch
+/// cannot surface the previous user's cached rows.
 final consultationHistoryProvider =
     FutureProvider.autoDispose<List<ConsultationSummary>>((ref) {
+  final userId = ref.watch(authProvider.select((s) => s.userId));
+  final isAuth = ref.watch(authProvider.select((s) => s.isAuthenticated));
+  if (!isAuth || userId == null) return Future.value(const <ConsultationSummary>[]);
   return ref.watch(consultationServiceProvider).getHistory();
 });

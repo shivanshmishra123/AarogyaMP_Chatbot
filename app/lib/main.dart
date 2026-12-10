@@ -1,12 +1,13 @@
 // AarogyaMP — App entry point (M2 — Person C)
 //
 // USE_MOCKS build flag:
-//   flutter run --dart-define=USE_MOCKS=true   → uses app/lib/mocks/ (default)
-//   flutter run --dart-define=USE_MOCKS=false  → wires live API
+//   flutter run                                 → wires live API (default)
+//   flutter run --dart-define=USE_MOCKS=true   → uses app/lib/mocks/ (dev only; blocked in release)
 //
 // SharedPreferences initialized here and injected via ProviderScope.overrides
 // so all providers can access it synchronously without FutureProvider chains.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,7 +21,7 @@ import 'core/services/notification_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/providers/shared_preferences_provider.dart';
 
-const bool kUseMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+const bool kUseMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,6 +34,15 @@ void main() async {
 
   // Initialize persistent storage (needed for JWT token, session restore)
   final prefs = await SharedPreferences.getInstance();
+
+  if (kReleaseMode && kUseMocks) {
+    runApp(const MaterialApp(
+      home: Scaffold(
+        body: Center(child: Text('This release build is misconfigured (mock data enabled).')),
+      ),
+    ));
+    return;
+  }
 
   runApp(
     ProviderScope(
@@ -129,8 +139,28 @@ class _AarogyaMPAppState extends ConsumerState<AarogyaMPApp> {
       scaffoldMessengerKey: _messengerKey,
       debugShowCheckedModeBanner: false,
       builder: (context, child) {
-        return ExcludeSemantics(
-          child: child ?? const SizedBox.shrink(),
+        final content = child ?? const SizedBox.shrink();
+        if (!kUseMocks) return content;
+        return Stack(
+          children: [
+            content,
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: Container(
+                  color: Colors.orange,
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'DEMO DATA — mock mode',
+                    style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

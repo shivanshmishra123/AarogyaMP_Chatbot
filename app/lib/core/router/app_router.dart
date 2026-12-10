@@ -98,6 +98,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         return Routes.pendingVerification;
       }
 
+      final path = state.uri.path;
+      final isPatientOnly = path == Routes.patientHome ||
+          path.startsWith('/symptoms') ||
+          path == Routes.vitals;
+      final isDoctorOnly = path == Routes.doctorQueue || path.startsWith('/doctor/patient');
+      if (isAuth && authState.role == UserRole.patient && isDoctorOnly) {
+        return Routes.patientHome;
+      }
+      if (isAuth &&
+          authState.role == UserRole.doctor &&
+          authState.isDoctorVerified &&
+          isPatientOnly) {
+        return Routes.doctorQueue;
+      }
+
       // Authenticated patient: redirect splash/login → home
       if (isAuth &&
           authState.role == UserRole.patient &&
@@ -251,7 +266,12 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             Text('Route not found: ${state.uri}'),
             const SizedBox(height: 16),
             ElevatedButton(
-              onPressed: () => context.go(Routes.patientHome),
+              onPressed: () {
+                final auth = ref.read(authProvider);
+                context.go(auth.role == UserRole.doctor
+                    ? (auth.isDoctorVerified ? Routes.doctorQueue : Routes.pendingVerification)
+                    : Routes.patientHome);
+              },
               child: const Text('Go Home'),
             ),
           ],
@@ -264,19 +284,36 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 // ─────────────────────────────────────────────────────────────────────────────
 // Deep-link assessment loader (reload / notification link)
 // ─────────────────────────────────────────────────────────────────────────────
-class _AssessmentDeepLinkScreen extends ConsumerWidget {
+class _AssessmentDeepLinkScreen extends ConsumerStatefulWidget {
   final String assessmentId;
   const _AssessmentDeepLinkScreen({required this.assessmentId});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_AssessmentDeepLinkScreen> createState() => _AssessmentDeepLinkScreenState();
+}
+
+class _AssessmentDeepLinkScreenState extends ConsumerState<_AssessmentDeepLinkScreen> {
+  late Future<AssessmentResult> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = ref.read(assessmentServiceProvider).getAssessmentById(widget.assessmentId);
+  }
+
+  void _retry() {
+    setState(() {
+      _future = ref.read(assessmentServiceProvider).getAssessmentById(widget.assessmentId);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return FutureBuilder<AssessmentResult>(
-      future: ref.read(assessmentServiceProvider).getAssessmentById(assessmentId),
+      future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
+          return const Scaffold(body: Center(child: CircularProgressIndicator()));
         }
         if (snapshot.hasData) {
           return AssessmentResultScreen(result: snapshot.data!);
@@ -287,16 +324,13 @@ class _AssessmentDeepLinkScreen extends ConsumerWidget {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.error_outline_rounded,
-                    size: 44, color: Colors.orange),
+                const Icon(Icons.error_outline_rounded, size: 44, color: Colors.orange),
                 const SizedBox(height: 12),
                 const Text('Assessment could not be loaded.'),
                 const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: () => context.go(Routes.patientHome),
-                  icon: const Icon(Icons.home_outlined),
-                  label: const Text('Go Home'),
-                ),
+                OutlinedButton.icon(onPressed: _retry, icon: const Icon(Icons.refresh_rounded), label: const Text('Retry')),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(onPressed: () => context.go(Routes.patientHome), icon: const Icon(Icons.home_outlined), label: const Text('Go Home')),
               ],
             ),
           ),
@@ -320,7 +354,11 @@ class _SplashScreenState extends ConsumerState<_SplashScreen> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer(const Duration(milliseconds: 1500), () {
+    _timer = Timer(const Duration(milliseconds: 1500), () async {
+      if (!mounted) return;
+      try {
+        await ref.read(authProvider.notifier).restoreFuture;
+      } catch (_) {}
       if (!mounted) return;
       final auth = ref.read(authProvider);
       if (auth.isAuthenticated) {

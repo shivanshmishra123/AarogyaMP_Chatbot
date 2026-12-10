@@ -534,16 +534,19 @@ The disclaimer line is **not optional UI copy** — it must render every time an
 Base URL: `http://<host>:8000`. All responses JSON. Auth: JWT bearer token except `/api/auth/*`. The verified doctor directory (`GET /api/doctors`, `GET /api/doctors/{id}`) is intentionally public so patients can browse before registering; it never exposes patient data and always filters to verified doctors.
 
 #### `POST /api/auth/register` / `POST /api/auth/login`
-Standard email+password (or phone+OTP later). Returns `{ access_token, refresh_token, role }`. `role` is `patient` or `doctor`.
+Phone+password (OTP is future work). Phone input is canonicalized server-side to 10 digits (`+91`, spaces, and hyphens accepted). Returns `{ access_token, refresh_token, role }`. `role` is `patient` or `doctor`. Login/register are rate-limited per phone/IP.
 
 #### `GET /api/auth/me`
 Returns the authenticated profile: `{ user_id, role, name, phone, email, specialty, qualification, verification_status }`. The app uses this on login/session restore so doctor verification is never assumed client-side.
 
 #### `POST /api/auth/refresh`
-Body `{ "refresh_token": "..." }`; returns a new `{ access_token, refresh_token, role }`. Refresh tokens are rejected by every normal endpoint (only `type=access` is accepted).
+Body `{ "refresh_token": "..." }`; returns a new `{ access_token, refresh_token, role }`. Refresh tokens are single-use and server-tracked (`jti`); reuse revokes the token family. Refresh tokens are rejected by every normal endpoint (only `type=access` is accepted).
+
+#### `POST /api/auth/logout`
+Authenticated. Body `{ "refresh_token": "..." }` (optional); revokes that refresh session. The client then clears local storage.
 
 #### `POST /api/assessments`
-Submit a symptom report + vitals, run the pipeline synchronously (it's fast — no polling needed for the non-emergency path; still return quickly even in the rare slow case). Requires a valid JWT; the report is owned by the caller. Obviously-invalid vitals return `400` with a correction message.
+Submit a symptom report + vitals, run the pipeline synchronously (it's fast — no polling needed for the non-emergency path; still return quickly even in the rare slow case). Requires a valid JWT; the report is owned by the caller. Emergency detection runs before invalid-vitals rejection (using only sanity-valid vitals), so emergency wording still short-circuits to emergency guidance. Non-emergency obviously-invalid vitals return `400`.
 
 > `assessment_id` is also the **symptom_report_id** for this submission — pass it back as `symptom_report_id` when creating a consultation so the doctor queue can show the AI read.
 
@@ -587,7 +590,7 @@ Errors: `400` invalid/missing vitals shape, `422` validation error.
 #### `GET /api/assessments/{assessment_id}`
 Fetch a past assessment (patient's own, or the linked doctor's, only).
 
-#### `GET /api/doctors?specialty=&lat=&lng=&radius_km=`
+#### `GET /api/doctors?specialty=&lat=&lng=&radius_km=&limit=` (`radius_km` without both coordinates returns `422`; coordinates are bounds-validated)
 Nearby verified doctors only (`verification_status=verified` enforced server-side, never client-side).
 
 #### `GET /api/doctors/{id}`
@@ -602,19 +605,19 @@ Single verified doctor. Returns `404` for a missing or unverified doctor, so con
 Start a call/email/chat consultation from a doctor profile. `{ "doctor_id": "...", "channel": "chat", "symptom_report_id": "..." }` → `{ "consultation_id": "..." }`.
 
 #### `WS /ws/chat/{consultation_id}`
-Bidirectional. Client sends `{ "type": "text"|"voice"|"image"|"document", "content": "..." }`; server broadcasts to both participants and persists as `ChatMessage`. Auth via token in the connection query string or an initial auth frame. For attachments, upload first and send the returned `file_path` as `content`.
+Bidirectional. Client sends `{ "type": "text"|"voice"|"image"|"document", "content": "..." }`; server broadcasts to both participants and persists as `ChatMessage`. Auth via an initial auth frame (`{"token": "..."}`) is preferred; the `?token=` query form remains accepted for compatibility. Authorization is re-checked per message (open consultation, participant, verified doctor, unexpired token). For attachments, upload first and send the returned `file_path` as `content`.
 
-#### `GET /api/consultations/{id}/messages?before=&limit=`
-Paginated chat history (for reconnects / doctor dashboard load).
+#### `GET /api/consultations/{id}/messages?before=&since=&limit=`
+Paginated chat history. `before=<message_id>` pages older; `since=<ISO timestamp>` returns strictly newer messages for reconnect catch-up.
 
 #### `GET /api/consultations`
-Server-side consultation history for the authenticated user (patient or doctor), newest first. Returns peer name/specialty, channel, status, timestamps, linked `symptom_report_id`, and risk level when an assessment exists.
+Server-side consultation history for the authenticated user (patient or doctor), newest first, capped by `?limit=` (default 100, max 500). Returns `peer_id`, peer name/specialty, `peer_verified`, channel, status, timestamps, linked `symptom_report_id`, and risk level when an assessment exists.
 
 #### `GET /api/notifications/topic`
 Returns the caller's unguessable, server-derived ntfy topic (`{ "topic": "..." }`). The app subscribes to this topic; the server publishes to the same HMAC-derived topic. Do not construct topics from user ids client-side.
 
 #### `POST /api/consultations/{id}/attachments`
-Multipart upload (`file`) for chat images, voice notes, and documents. Participants only, closed consultations rejected, size capped by `MAX_UPLOAD_MB` (checked before and while reading). Returns `{ file_path, file_name, message_type, content_type, size_bytes }`. The client then sends a WebSocket message whose `content` is `file_path`. The server rejects any attachment path that is not an existing file under `chat_attachments/<consultation_id>/`.
+Multipart upload (`file`) for chat images, voice notes, and documents. Participants only, closed consultations rejected, size capped by `MAX_UPLOAD_MB` (checked before and while streaming to a temp file), extension allowlist with basic signature checks for png/jpg/gif/pdf, and a per-consultation storage quota. Returns `{ file_path, file_name, message_type, content_type, size_bytes }`. The client then sends a WebSocket message whose `content` is `file_path`. The server rejects any attachment path that is not an existing file under `chat_attachments/<consultation_id>/`.
 
 #### `GET /api/consultations/{id}/attachments/{file_name}`
 Download an attachment. Participants only; path traversal is rejected.
@@ -646,6 +649,9 @@ Fields are `null` when the consultation has no linked assessment (`symptom_repor
 
 #### `POST /api/admin/doctors/{id}/verify` (ops-token gated)
 Flip a doctor to `verified`. Placeholder until real admin tooling exists.
+
+#### `GET /api/admin/ai-metrics` (ops-token gated)
+Per-process AI availability counters (success/unavailable, retries, parse failures, truncations, degraded/specialty fallbacks).
 
 ---
 

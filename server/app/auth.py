@@ -8,6 +8,7 @@ Handles:
 - Password hashing using bcrypt
 - FastAPI role-based dependency guards (patient_only, doctor_only)
 """
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Union
 
@@ -52,13 +53,22 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm="HS256")
 
 
+# Valid bcrypt hash used only to spend comparable time on login misses.
+_DUMMY_PASSWORD_HASH = "$2b$12$7z.P.rG0LdO9o1dF6wH12.rFmB2x09/jM1B51P6W.3w1Q7M0Qp6e6"
+
+
 def create_refresh_token(data: dict) -> str:
-    """Create a long-lived JWT refresh token."""
+    """Create a long-lived JWT refresh token with a server-tracked jti."""
     to_encode = data.copy()
     now = datetime.now(timezone.utc)
     expire = now + timedelta(days=settings.JWT_REFRESH_EXPIRE_DAYS)
-    to_encode.update({"exp": expire, "iat": now, "type": "refresh"})
+    to_encode.update({"exp": expire, "iat": now, "type": "refresh", "jti": uuid.uuid4().hex})
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm="HS256")
+
+
+def dummy_verify_password(plain: str) -> bool:
+    """Run a bcrypt check against a dummy hash (timing equalization)."""
+    return verify_password(plain, _DUMMY_PASSWORD_HASH)
 
 
 def verify_token(token: str) -> dict:

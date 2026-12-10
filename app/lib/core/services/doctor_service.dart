@@ -25,7 +25,8 @@ class DoctorService {
     if (specialty != null) params['specialty'] = specialty;
     if (lat != null) params['lat'] = lat;
     if (lng != null) params['lng'] = lng;
-    if (radiusKm != null) params['radius_km'] = radiusKm;
+    if (radiusKm != null && lat != null && lng != null) params['radius_km'] = radiusKm;
+    params['limit'] = 500;
 
     final response = await _dio.get(
       Endpoints.listDoctors,

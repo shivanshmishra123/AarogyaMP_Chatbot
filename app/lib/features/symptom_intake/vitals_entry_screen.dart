@@ -54,9 +54,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   }
 
   void _adjustTemp(double delta) {
+    final parsed = double.tryParse(_tempController.text.trim());
+    if (parsed == null) return;
     HapticFeedback.selectionClick();
-    double current = double.tryParse(_tempController.text) ?? (_tempUnit == 'F' ? 98.6 : 37.0);
-    current = (current + delta);
+    double current = parsed + delta;
     setState(() {
       _tempController.text = current.toStringAsFixed(1);
     });
@@ -81,8 +82,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   }
 
   void _adjustPulse(int delta) {
+    final parsed = int.tryParse(_hrController.text.trim());
+    if (parsed == null) return;
     HapticFeedback.selectionClick();
-    int current = int.tryParse(_hrController.text) ?? 76;
+    int current = parsed;
     current = (current + delta).clamp(30, 220);
     setState(() {
       _hrController.text = current.toString();
@@ -90,8 +93,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   }
 
   void _adjustSpo2(int delta) {
+    final parsed = int.tryParse(_spo2Controller.text.trim());
+    if (parsed == null) return;
     HapticFeedback.selectionClick();
-    int current = int.tryParse(_spo2Controller.text) ?? 98;
+    int current = parsed;
     current = (current + delta).clamp(60, 100);
     setState(() {
       _spo2Controller.text = current.toString();
@@ -224,6 +229,12 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   }
 
   Future<void> _executeAssessment(Map<String, dynamic>? vitals) async {
+    if (widget.rawText.trim().isEmpty) {
+      final isHindi = ref.read(isHindiProvider);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(isHindi ? 'कृपया पहले अपने लक्षण बताएं।' : 'Please describe your symptoms first.')));
+      context.go(Routes.symptomText);
+      return;
+    }
     setState(() => _isLoading = true);
     try {
       final result = await ref.read(assessmentServiceProvider).submitAssessment(
@@ -415,9 +426,11 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
   Widget _buildTemperatureCard(bool isHindi) {
     double? val = double.tryParse(_tempController.text);
     bool isElevated = false;
+    bool isLowTemp = false;
     if (val != null) {
-      if (_tempUnit == 'F' && val > 99.5) isElevated = true;
-      if (_tempUnit == 'C' && val > 37.5) isElevated = true;
+      final valF = _tempUnit == 'C' ? ((val * 9) / 5) + 32 : val;
+      if (valF > 99.5) isElevated = true;
+      if (valF < 97.0) isLowTemp = true;
     }
 
     return Container(
@@ -523,7 +536,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: isElevated ? const Color(0xFFFFDAD6) : const Color(0xFFDCF2F0),
+                      color: (isElevated || isLowTemp) ? const Color(0xFFFFDAD6) : const Color(0xFFDCF2F0),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
@@ -531,6 +544,8 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                           ? (isHindi ? 'दर्ज नहीं' : 'Not entered')
                           : isElevated
                               ? (isHindi ? 'हल्का बढ़ा हुआ' : 'Slightly elevated')
+                          : isLowTemp
+                              ? (isHindi ? 'सामान्य से कम' : 'Below usual range')
                               : (isHindi
                                   ? 'सामान्य (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'
                                   : 'Normal (${_tempUnit == 'F' ? '97.0 - 99.0 °F' : '36.1 - 37.2 °C'})'),
@@ -540,7 +555,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                         fontWeight: FontWeight.w700,
                         color: val == null
                             ? AppColors.onSurfaceVariant
-                            : isElevated
+                            : (isElevated || isLowTemp)
                                 ? const Color(0xFF93000A)
                                 : AppColors.primary,
                       ),
@@ -711,7 +726,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  isHindi ? 'सामान्य: 120/80' : 'Ideal: 120/80',
+                  (_bpSysController.text.trim().isEmpty && _bpDiaController.text.trim().isEmpty) ? (isHindi ? 'दर्ज नहीं' : 'Not entered') : (isHindi ? 'दर्ज मूल्य' : 'Entered value'),
                   style: const TextStyle(
                     fontFamily: 'NotoSans',
                     fontSize: 10,
@@ -825,7 +840,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      isHindi ? 'सामान्य (60 - 100 bpm)' : 'Normal (60 - 100 bpm)',
+                      (int.tryParse(_hrController.text.trim()) == null ? (isHindi ? 'दर्ज नहीं' : 'Not entered') : ((int.tryParse(_hrController.text.trim())! >= 60 && int.tryParse(_hrController.text.trim())! <= 100) ? (isHindi ? 'सामान्य सीमा में' : 'Within typical range') : (isHindi ? 'सामान्य सीमा से बाहर' : 'Outside typical range'))),
                       style: const TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 10,

@@ -461,3 +461,30 @@ def test_attachment_size_limit(client, tmp_path, monkeypatch):
         headers={"Authorization": f"Bearer {patient_token}"},
     )
     assert resp.status_code == 413
+
+
+def test_canonical_phone_login(client):
+    reg = client.post("/api/auth/register", json={"name": "Canonical", "phone": "+91-9000000099", "password": "Pass@123", "role": "patient"})
+    assert reg.status_code == 201, reg.text
+    login = client.post("/api/auth/login", json={"phone": "9000000099", "password": "Pass@123"})
+    assert login.status_code == 200, login.text
+
+
+def test_emergency_keyword_wins_over_invalid_vitals(client):
+    patient_token = _register_patient(client)
+    with patch("app.services.ai_symptom_engine.analyze") as mock_analyze:
+        resp = client.post(
+            "/api/assessments",
+            json={"input_mode": "text", "raw_text": "I have severe chest pain", "vitals": {"spo2_pct": 150, "heart_rate_bpm": 0}},
+            headers={"Authorization": f"Bearer {patient_token}"},
+        )
+        mock_analyze.assert_not_called()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["is_emergency"] is True
+    assert body["ai_status"] == "skipped"
+
+
+def test_haversine_antipode_does_not_crash():
+    from app.services.doctor_search import haversine_km
+    assert haversine_km(-82, -179, 82, 1) > 19000

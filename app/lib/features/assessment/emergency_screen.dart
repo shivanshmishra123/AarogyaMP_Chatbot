@@ -308,16 +308,6 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
           ),
           const SizedBox(width: 8),
 
-          // Avatar Icon
-          Container(
-            width: 32,
-            height: 32,
-            decoration: const BoxDecoration(
-              color: AppColors.primary,
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.person, color: Colors.white, size: 18),
-          ),
         ],
       ),
     );
@@ -560,7 +550,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'मुफ़्त 24x7 सेवा • Free 24x7 MP Service',
+                          '24x7 आपातकालीन सेवा • 24x7 emergency service',
                           style: TextStyle(
                             fontFamily: 'NotoSans',
                             fontSize: 11,
@@ -580,7 +570,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
                           ),
                         ),
                         Text(
-                          _activeLang == 'hi' ? 'एम्बुलेंस सहायता (मध्य प्रदेश)' : 'MP Ambulance Dispatch',
+                          _activeLang == 'hi' ? 'एम्बुलेंस सहायता' : 'Ambulance assistance',
                           style: TextStyle(
                             fontFamily: 'NotoSans',
                             fontSize: 12,
@@ -639,8 +629,8 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
                         const SizedBox(height: 2),
                         Text(
                           _activeLang == 'hi'
-                              ? 'म.प्र. शासन टेली-परामर्श'
-                              : 'MP Govt Tele-Consultation Guidance',
+                              ? 'स्वास्थ्य हेल्पलाइन'
+                              : 'Health helpline',
                           style: const TextStyle(
                             fontFamily: 'NotoSans',
                             fontSize: 12,
@@ -912,10 +902,10 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
             ],
           ),
           const SizedBox(height: 10),
-          _buildFirstAidStep('1', 'मरीज को आराम से सीधी स्थिति में बिठाएं (Keep patient sitting upright comfortably).'),
-          _buildFirstAidStep('2', 'गले व छाती के कपड़े ढीले रखें (Loosen all restrictive neck and chest clothing).'),
-          _buildFirstAidStep('3', 'मरीज को अकेला न छोड़ें (Do not leave patient unattended).'),
-          _buildFirstAidStep('4', 'मुंह से कोई भी ठोस भोजन या बिना डॉक्टर पूछे दवा न दें (Do not administer food or arbitrary medication).'),
+          _buildFirstAidStep('1', _activeLang == 'hi' ? 'तुरंत 108 पर कॉल करें और स्थिति बताएं।' : 'Call 108 now and describe what is happening.'),
+          _buildFirstAidStep('2', _activeLang == 'hi' ? 'डिस्पैचर के निर्देशों का पालन करें; वही आपकी स्थिति के लिए सही कदम बताएंगे।' : 'Follow the dispatcher instructions; they will guide the right steps for this situation.'),
+          _buildFirstAidStep('3', _activeLang == 'hi' ? 'यदि सुरक्षित है, तो मरीज के साथ रहें।' : 'Stay with the patient if it is safe to do so.'),
+          _buildFirstAidStep('4', _activeLang == 'hi' ? 'डिस्पैचर या डॉक्टर के कहे बिना भोजन या दवा न दें।' : 'Do not give food or medicine unless the dispatcher or a doctor tells you to.'),
         ],
       ),
     );
@@ -979,7 +969,7 @@ class _EmergencyScreenState extends ConsumerState<EmergencyScreen>
           SizedBox(width: 8),
           Expanded(
             child: Text(
-              'This is an AI-generated possible-conditions read, not a medical diagnosis. A doctor makes the final call. मध्य प्रदेश लोक स्वास्थ्य एवं परिवार कल्याण विभाग (MP Health Dept Triage Protocol v4.2). यह प्रणाली डिजिटल निदान का स्थान नहीं लेती। आपात स्थिति में तुरंत अस्पताल पहुंचें।',
+              'This is an AI-generated possible-conditions read, not a medical diagnosis. A doctor makes the final call. यह प्रणाली डिजिटल निदान का स्थान नहीं लेती। आपात स्थिति में तुरंत अस्पताल पहुंचें।',
               style: TextStyle(
                 fontFamily: 'NotoSans',
                 fontSize: 11,

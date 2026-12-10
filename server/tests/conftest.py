@@ -10,7 +10,7 @@ import os
 import tempfile
 from pathlib import Path
 
-_db_path = Path(tempfile.gettempdir()) / "aarogya_pytest_suite.db"
+_db_path = Path(tempfile.mkdtemp(prefix="aarogya_pytest_")) / "suite.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_db_path}"
 
 # Keep deterministic secrets for tests even if the developer's .env has

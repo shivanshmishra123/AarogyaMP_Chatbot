@@ -17,6 +17,7 @@ sys.path.insert(0, str(server_dir))
 import bcrypt
 from app.database import SessionLocal, init_db
 from app.models import Doctor
+from app.schemas import normalize_phone
 
 
 def seed_doctors(quiet: bool = False):
@@ -54,7 +55,7 @@ def seed_doctors(quiet: bool = False):
                     name=doc["name"],
                     specialty=doc["specialty"],
                     qualification=doc.get("qualification"),
-                    phone=doc["phone"],
+                    phone=normalize_phone(doc["phone"]),
                     email=doc.get("email"),
                     hospital=doc.get("hospital"),
                     address=doc.get("address"),
@@ -72,6 +73,7 @@ def seed_doctors(quiet: bool = False):
                 # verification decision on an existing row.
                 existing.name = doc["name"]
                 existing.specialty = doc["specialty"]
+            existing.phone = normalize_phone(doc["phone"])
 
         db.commit()
         if not quiet:

@@ -119,7 +119,7 @@ def test_auth_register_and_login_patient(client):
 
     # Duplicate phone rejection
     dup_res = client.post("/api/auth/register", json=reg_payload)
-    assert dup_res.status_code == 400
+    assert dup_res.status_code == 409
 
     # 2. Login patient
     login_res = client.post("/api/auth/login", json={"phone": "+91-9876543210", "password": "Password@123"})
@@ -275,7 +275,7 @@ def test_consultations_and_doctor_queue(client):
     # The doctor queue is gated to verified doctors. Verify this synthetic
     # doctor before exercising the queue (registration starts as "pending").
     db = TestingSessionLocal()
-    registered_doctor = db.query(Doctor).filter(Doctor.phone == "+91-2222222222").first()
+    registered_doctor = db.query(Doctor).filter(Doctor.phone == "2222222222").first()
     registered_doctor.verification_status = "verified"
     db.commit()
     db.close()
@@ -300,7 +300,7 @@ def test_consultations_and_doctor_queue(client):
     # Doctor queue has the consultation
     # Update doctor_id of consultation to our doctor for queue test
     db = TestingSessionLocal()
-    doctor_user = db.query(Doctor).filter(Doctor.phone == "+91-2222222222").first()
+    doctor_user = db.query(Doctor).filter(Doctor.phone == "2222222222").first()
     consult = db.query(Consultation).filter(Consultation.id == consultation_id).first()
     consult.doctor_id = doctor_user.id
     db.commit()
@@ -316,7 +316,7 @@ def test_consultations_and_doctor_queue(client):
 
     # Attach symptom report with vitals to verify queue returns vitals
     db = TestingSessionLocal()
-    pat = db.query(Patient).filter(Patient.phone == "+91-1111111111").first()
+    pat = db.query(Patient).filter(Patient.phone == "1111111111").first()
     sreport = SymptomReport(patient_id=pat.id, input_mode="text", raw_text="Severe chest tightness and palpitations")
     db.add(sreport)
     db.commit()
@@ -358,8 +358,8 @@ def test_websocket_chat_and_persistence(client):
     doctor_token = doctor_res.json()["access_token"]
 
     db = TestingSessionLocal()
-    doc = db.query(Doctor).filter(Doctor.phone == "+91-4444444444").first()
-    pat = db.query(Patient).filter(Patient.phone == "+91-3333333333").first()
+    doc = db.query(Doctor).filter(Doctor.phone == "4444444444").first()
+    pat = db.query(Patient).filter(Patient.phone == "3333333333").first()
     # Verification is required before a doctor can read consultation messages.
     doc.verification_status = "verified"
     # Create consultation

@@ -41,7 +41,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     environment:
@@ -89,7 +89,7 @@ services:
     image: binwiederhier/ntfy:latest
     command: serve
     ports:
-      - "8080:80"
+      - "${NTFY_BIND:-127.0.0.1}:8080:80"
     volumes:
       - ntfy_data:/var/cache/ntfy
       - ./ntfy.yml:/etc/ntfy/server.yml:ro

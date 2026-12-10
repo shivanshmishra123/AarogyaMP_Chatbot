@@ -1,23 +1,13 @@
-// AarogyaMP — WebSocket Chat Service (M2 — Person C)
-// Manages a single WebSocket connection per consultation room.
-//
-// Connection: ws://host/ws/chat/{consultationId}?token=<jwt>
-// Send:    {"type": "text", "content": "..."}
-// Receive: {id, consultation_id, sender_role, message_type, text, file_path, timestamp}
-//
-// Reconnect strategy (Reference §14):
-//   On disconnect → wait → re-fetch HTTP history → reopen WS.
-//   Max 3 attempts, exponential backoff: 1s, 2s, 4s.
-//   After 3 failures the stream emits a ChatServiceEvent.connectionFailed.
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+
 import 'package:dio/dio.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import '../api/endpoints.dart';
 import 'consultation_service.dart';
 
-// Events emitted on the message stream
 sealed class ChatServiceEvent {}
 
 class ChatMessageReceived extends ChatServiceEvent {
@@ -46,111 +36,178 @@ class ChatServerError extends ChatServiceEvent {
   ChatServerError(this.message);
 }
 
+class _QueuedMessage {
+  final String type;
+  final String content;
+  const _QueuedMessage(this.type, this.content);
+}
+
 class ChatService {
   final ConsultationService _consultationService;
   final String _wsBaseUrl;
+  final String? Function()? _tokenProvider;
 
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   final _controller = StreamController<ChatServiceEvent>.broadcast();
+  final Random _random = Random();
 
   String? _consultationId;
   String? _token;
+  int _generation = 0;
   int _reconnectAttempts = 0;
-  static const _maxReconnectAttempts = 3;
   bool _disposed = false;
   bool _consultationClosed = false;
   Timer? _reconnectTimer;
+  Timer? _stableTimer;
+  final List<_QueuedMessage> _outbox = [];
+  DateTime? _lastKnownTimestamp;
+  String? _lastAuthTokenUsed;
 
-  ChatService(this._consultationService, this._wsBaseUrl);
+  ChatService(
+    this._consultationService,
+    this._wsBaseUrl, {
+    this._tokenProvider,
+  });
 
   Stream<ChatServiceEvent> get events => _controller.stream;
 
-  /// Connect to a consultation room.
-  /// Step 1: load HTTP history (so we never miss messages).
-  /// Step 2: open WebSocket.
+  bool _isCurrent(int generation) =>
+      !_disposed && generation == _generation && !_consultationClosed;
+
   Future<void> connect(String consultationId, String token) async {
+    final sameRoom = _consultationId == consultationId;
+    _generation++;
+    final generation = _generation;
     _reconnectTimer?.cancel();
+    _stableTimer?.cancel();
     _consultationId = consultationId;
     _token = token;
     _reconnectAttempts = 0;
     _disposed = false;
     _consultationClosed = false;
+    if (!sameRoom) {
+      _outbox.clear();
+      _lastKnownTimestamp = null;
+    }
     _sub?.cancel();
     _channel?.sink.close();
     _channel = null;
+    _lastAuthTokenUsed = null;
 
-    // Load existing history first
-    await _loadHistory();
-    _openSocket();
+    await _loadHistory(generation);
+    if (_isCurrent(generation)) _openSocket(generation);
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> _loadHistory(int generation) async {
+    if (_consultationId == null) return;
     try {
-      final messages = await _consultationService.getMessages(
-        _consultationId!,
-        limit: 100,
-      );
-      if (!_disposed) {
-        _controller.add(ChatHistoryLoaded(messages));
+      final since = _lastKnownTimestamp;
+      final messages = since == null
+          ? await _consultationService.getMessages(_consultationId!, limit: 100)
+          : await _consultationService.getMessages(_consultationId!, limit: 100, since: since);
+      if (!_isCurrent(generation)) return;
+      for (final m in messages) {
+        _noteTimestamp(m.timestamp);
       }
+      _controller.add(ChatHistoryLoaded(messages));
     } on DioException catch (e) {
+      if (!_isCurrent(generation)) return;
       if (e.response?.statusCode == 404) {
-        if (!_disposed) {
-          _controller.add(ChatHistoryLoaded(const []));
-          _controller.add(ChatConnectionStatus(
-            connected: false,
-            error: 'Consultation session not found.',
-          ));
-        }
-      } else if (!_disposed) {
-        // Non-404 failures still release the UI's history spinner.
+        _controller.add(ChatHistoryLoaded(const []));
+        _controller.add(ChatConnectionStatus(
+          connected: false,
+          error: 'Consultation session not found.',
+        ));
+      } else {
         _controller.add(ChatHistoryLoaded(const []));
       }
     } catch (_) {
-      // History load failure is non-fatal — release the spinner and open WS.
-      if (!_disposed) {
-        _controller.add(ChatHistoryLoaded(const []));
+      if (!_isCurrent(generation)) return;
+      _controller.add(ChatHistoryLoaded(const []));
+    }
+  }
+
+  void _noteTimestamp(DateTime ts) {
+    final utc = ts.toUtc();
+    if (_lastKnownTimestamp == null || utc.isAfter(_lastKnownTimestamp!)) {
+      _lastKnownTimestamp = utc;
+    }
+  }
+
+  void _openSocket(int generation) {
+    if (!_isCurrent(generation) || _consultationId == null) return;
+    final token = _tokenProvider?.call() ?? _token;
+    if (token == null || token.isEmpty) {
+      _scheduleReconnect(generation);
+      return;
+    }
+    _lastAuthTokenUsed = token;
+    _reconnectTimer?.cancel();
+    _stableTimer?.cancel();
+
+    final uri = Uri.parse('$_wsBaseUrl${Endpoints.chatWs(_consultationId!)}');
+    try {
+      final previous = _channel;
+      _sub?.cancel();
+      previous?.sink.close();
+      final channel = WebSocketChannel.connect(uri);
+      _channel = channel;
+      _sub = channel.stream.listen(
+        (raw) => _onData(generation, channel, raw),
+        onError: (_) => _onError(generation, channel),
+        onDone: () => _onDone(generation, channel),
+        cancelOnError: false,
+      );
+      channel.ready.then((_) async {
+        if (!_isCurrent(generation) || !identical(_channel, channel)) return;
+        try {
+          channel.sink.add(jsonEncode({'token': token}));
+        } catch (_) {
+          _scheduleReconnect(generation);
+          return;
+        }
+        if (!_isCurrent(generation) || !identical(_channel, channel)) return;
+        _controller.add(ChatConnectionStatus(connected: true));
+        _stableTimer?.cancel();
+        _stableTimer = Timer(const Duration(seconds: 15), () {
+          if (_isCurrent(generation) && identical(_channel, channel)) {
+            _reconnectAttempts = 0;
+          }
+        });
+        await _loadHistory(generation);
+        _flushOutbox(generation, channel);
+      }).catchError((_) {
+        if (_isCurrent(generation) && identical(_channel, channel)) {
+          _scheduleReconnect(generation);
+        }
+      });
+    } catch (_) {
+      _scheduleReconnect(generation);
+    }
+  }
+
+  void _flushOutbox(int generation, WebSocketChannel channel) {
+    while (_outbox.isNotEmpty && _isCurrent(generation) && identical(_channel, channel)) {
+      final next = _outbox.first;
+      try {
+        channel.sink.add(jsonEncode({'type': next.type, 'content': next.content}));
+        _outbox.removeAt(0);
+      } catch (_) {
+        break;
       }
     }
   }
 
-  void _openSocket() {
-    if (_disposed || _consultationId == null || _token == null) return;
-
-    final uri = Uri.parse('$_wsBaseUrl/ws/chat/$_consultationId?token=$_token');
-    try {
-      _channel = WebSocketChannel.connect(uri);
-      _sub?.cancel();
-      _sub = _channel!.stream.listen(
-        _onData,
-        onError: _onError,
-        onDone: _onDone,
-        cancelOnError: false,
-      );
-      _channel!.ready.then((_) async {
-        if (_disposed) return;
-        _reconnectAttempts = 0;
-        _controller.add(ChatConnectionStatus(connected: true));
-        // Close the history/socket gap: fetch once more after the socket is
-        // live. Duplicates are deduped by message id in ChatScreen.
-        await _loadHistory();
-      }).catchError((_) {
-        _scheduleReconnect();
-      });
-    } catch (e) {
-      _scheduleReconnect();
-    }
-  }
-
-  void _onData(dynamic raw) {
-    if (_disposed) return;
+  void _onData(int generation, WebSocketChannel channel, dynamic raw) {
+    if (!_isCurrent(generation) || !identical(_channel, channel)) return;
     try {
       final map = jsonDecode(raw as String) as Map<String, dynamic>;
       if (map['error'] != null) {
         final code = map['error'].toString();
         if (code == 'consultation_closed') {
           _consultationClosed = true;
+          _stableTimer?.cancel();
           _sub?.cancel();
           _channel?.sink.close();
           _controller.add(ChatConsultationClosed(reason: 'doctor_closed'));
@@ -159,18 +216,19 @@ class ChatService {
         _controller.add(ChatServerError(_friendlyServerError(code)));
         return;
       }
-      // Server control frame: doctor closed the consultation.
       if (map['event'] == 'consultation_closed') {
         _consultationClosed = true;
+        _stableTimer?.cancel();
         _sub?.cancel();
         _channel?.sink.close();
         _controller.add(ChatConsultationClosed(reason: map['reason'] as String?));
         return;
       }
       final msg = ChatMessageModel.fromWsBroadcast(map);
+      _noteTimestamp(msg.timestamp);
       _controller.add(ChatMessageReceived(msg));
     } catch (_) {
-      // Malformed frame — skip
+      // Malformed frame — skip.
     }
   }
 
@@ -189,80 +247,90 @@ class ChatService {
         return 'This consultation is closed.';
       case 'doctor_pending_verification':
         return 'Doctor account is pending verification.';
+      case 'session_expired':
+        return 'Session expired. Please sign in again.';
+      case 'too_many_connections':
+        return 'Too many active chat connections.';
       default:
         return 'Message could not be sent.';
     }
   }
 
-  void _onError(Object error) {
-    if (!_disposed) {
-      _controller.add(ChatConnectionStatus(connected: false, error: error.toString()));
-    }
-    _scheduleReconnect();
+  void _onError(int generation, WebSocketChannel channel) {
+    if (!_isCurrent(generation) || !identical(_channel, channel)) return;
+    _controller.add(ChatConnectionStatus(
+      connected: false,
+      error: 'Connection lost. Reconnecting…',
+    ));
+    _scheduleReconnect(generation);
   }
 
-  void _onDone() {
+  void _onDone(int generation, WebSocketChannel channel) {
+    if (!_isCurrent(generation) || !identical(_channel, channel)) return;
+    _stableTimer?.cancel();
     if (_consultationClosed) return;
-    final code = _channel?.closeCode;
+    final code = channel.closeCode;
     if (code == 1008) {
-      if (!_disposed) {
-        _controller.add(ChatConnectionStatus(
-          connected: false,
-          error: 'Consultation session not found or access denied.',
-        ));
+      final fresh = _tokenProvider?.call();
+      if (fresh != null && fresh.isNotEmpty && fresh != _lastAuthTokenUsed) {
+        _scheduleReconnect(generation);
+        return;
       }
-      return;
-    }
-    if (!_disposed) {
-      _controller.add(ChatConnectionStatus(connected: false));
-    }
-    _scheduleReconnect();
-  }
-
-  void _scheduleReconnect() {
-    if (_consultationClosed || _disposed) return;
-    if (_reconnectTimer?.isActive ?? false) return;
-    if (_reconnectAttempts >= _maxReconnectAttempts) {
       _controller.add(ChatConnectionStatus(
         connected: false,
-        error: 'Connection lost. Pull down to refresh.',
+        error: 'Session expired, consultation closed, or access denied. Sign in again or reopen the chat.',
       ));
       return;
     }
-    final delay = Duration(seconds: pow(2, _reconnectAttempts).toInt()); // 1s, 2s, 4s
+    _controller.add(ChatConnectionStatus(connected: false));
+    _scheduleReconnect(generation);
+  }
+
+  void _scheduleReconnect(int generation) {
+    if (!_isCurrent(generation)) return;
+    if (_reconnectTimer?.isActive ?? false) return;
+    final baseSeconds = min(30, pow(2, _reconnectAttempts).toInt());
     _reconnectAttempts++;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(delay, () async {
+    final jitterMs = _random.nextInt(500);
+    _reconnectTimer = Timer(Duration(seconds: baseSeconds, milliseconds: jitterMs), () async {
       _reconnectTimer = null;
-      if (_disposed || _consultationClosed) return;
-      await _loadHistory();
-      _openSocket();
+      if (!_isCurrent(generation)) return;
+      await _loadHistory(generation);
+      if (_isCurrent(generation)) _openSocket(generation);
     });
   }
 
-  /// Send a text message over the open WebSocket.
   void sendText(String text) {
     sendMessage('text', text);
   }
 
-  /// Send any supported message type (`text`, `voice`, `image`, `document`).
-  void sendMessage(String type, String content) {
-    if (_channel == null) return;
-    try {
-      _channel!.sink.add(jsonEncode({'type': type, 'content': content}));
-    } catch (_) {
-      // Channel closed — reconnect will handle
+  /// Returns true when the message was sent or queued for delivery.
+  bool sendMessage(String type, String content) {
+    if (_disposed || _consultationClosed) return false;
+    final channel = _channel;
+    if (channel != null) {
+      try {
+        channel.sink.add(jsonEncode({'type': type, 'content': content}));
+        return true;
+      } catch (_) {
+        // Fall through to queueing.
+      }
     }
+    _outbox.add(_QueuedMessage(type, content));
+    return true;
   }
 
-  /// Disconnect and clean up. Call from widget dispose().
   void disconnect() {
+    _generation++;
     _disposed = true;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _stableTimer?.cancel();
+    _stableTimer = null;
     _sub?.cancel();
     _channel?.sink.close();
     _channel = null;
+    _outbox.clear();
   }
 
   void dispose() {

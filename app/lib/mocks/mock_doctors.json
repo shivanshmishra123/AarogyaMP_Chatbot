@@ -5,14 +5,23 @@
     "name": "Dr. Ananya Sharma",
     "specialty": "General Physician",
     "qualification": "MBBS, MD (Internal Medicine)",
-    "phone": "+91-9000000001",
+    "phone": "9000000001",
     "email": "test.ananya@aarogyamp.test",
     "hospital": "Bhopal General Hospital (TEST DATA)",
     "address": "12 Link Road, Bhopal, MP 462001",
     "latitude": 23.2599,
     "longitude": 77.4126,
-    "languages": ["Hindi", "English"],
-    "availability": {"mon": "09:00-17:00", "tue": "09:00-17:00", "wed": "09:00-17:00", "thu": "09:00-17:00", "fri": "09:00-15:00"},
+    "languages": [
+      "Hindi",
+      "English"
+    ],
+    "availability": {
+      "mon": "09:00-17:00",
+      "tue": "09:00-17:00",
+      "wed": "09:00-17:00",
+      "thu": "09:00-17:00",
+      "fri": "09:00-15:00"
+    },
     "verification_status": "verified",
     "distance_km": 1.2
   },
@@ -21,14 +30,21 @@
     "name": "Dr. Rahul Verma",
     "specialty": "Cardiologist",
     "qualification": "MBBS, DM (Cardiology)",
-    "phone": "+91-9000000002",
+    "phone": "9000000002",
     "email": "test.rahul@aarogyamp.test",
     "hospital": "Heart Care Clinic (TEST DATA)",
     "address": "45 Arera Colony, Bhopal, MP 462016",
     "latitude": 23.2156,
     "longitude": 77.4304,
-    "languages": ["Hindi", "English"],
-    "availability": {"mon": "10:00-18:00", "wed": "10:00-18:00", "fri": "10:00-16:00"},
+    "languages": [
+      "Hindi",
+      "English"
+    ],
+    "availability": {
+      "mon": "10:00-18:00",
+      "wed": "10:00-18:00",
+      "fri": "10:00-16:00"
+    },
     "verification_status": "verified",
     "distance_km": 3.8
   },
@@ -37,14 +53,22 @@
     "name": "Dr. Priya Joshi",
     "specialty": "Dermatologist",
     "qualification": "MBBS, MD (Dermatology)",
-    "phone": "+91-9000000003",
+    "phone": "9000000003",
     "email": "test.priya@aarogyamp.test",
     "hospital": "Skin & Care Clinic (TEST DATA)",
     "address": "88 MP Nagar, Bhopal, MP 462011",
-    "latitude": 23.2300,
-    "longitude": 77.4600,
-    "languages": ["Hindi", "English", "Marathi"],
-    "availability": {"tue": "09:00-17:00", "thu": "09:00-17:00", "sat": "09:00-13:00"},
+    "latitude": 23.23,
+    "longitude": 77.46,
+    "languages": [
+      "Hindi",
+      "English",
+      "Marathi"
+    ],
+    "availability": {
+      "tue": "09:00-17:00",
+      "thu": "09:00-17:00",
+      "sat": "09:00-13:00"
+    },
     "verification_status": "verified",
     "distance_km": 2.5
   },
@@ -53,14 +77,23 @@
     "name": "Dr. Sanjay Mishra",
     "specialty": "Pediatrician",
     "qualification": "MBBS, DCH",
-    "phone": "+91-9000000004",
+    "phone": "9000000004",
     "email": "test.sanjay@aarogyamp.test",
     "hospital": "Child Health Centre (TEST DATA)",
     "address": "23 Shivaji Nagar, Bhopal, MP 462023",
-    "latitude": 23.2450,
-    "longitude": 77.3950,
-    "languages": ["Hindi", "English"],
-    "availability": {"mon": "08:00-14:00", "tue": "08:00-14:00", "wed": "08:00-14:00", "thu": "08:00-14:00", "fri": "08:00-14:00"},
+    "latitude": 23.245,
+    "longitude": 77.395,
+    "languages": [
+      "Hindi",
+      "English"
+    ],
+    "availability": {
+      "mon": "08:00-14:00",
+      "tue": "08:00-14:00",
+      "wed": "08:00-14:00",
+      "thu": "08:00-14:00",
+      "fri": "08:00-14:00"
+    },
     "verification_status": "verified",
     "distance_km": 4.1
   },
@@ -69,14 +102,21 @@
     "name": "Dr. Meena Tiwari",
     "specialty": "ENT Specialist",
     "qualification": "MBBS, MS (ENT)",
-    "phone": "+91-9000000005",
+    "phone": "9000000005",
     "email": "test.meena@aarogyamp.test",
     "hospital": "ENT & Allergy Clinic (TEST DATA)",
     "address": "7 Bittan Market, Bhopal, MP 462016",
-    "latitude": 23.2200,
-    "longitude": 77.4350,
-    "languages": ["Hindi"],
-    "availability": {"mon": "11:00-19:00", "wed": "11:00-19:00", "fri": "11:00-19:00", "sat": "10:00-14:00"},
+    "latitude": 23.22,
+    "longitude": 77.435,
+    "languages": [
+      "Hindi"
+    ],
+    "availability": {
+      "mon": "11:00-19:00",
+      "wed": "11:00-19:00",
+      "fri": "11:00-19:00",
+      "sat": "10:00-14:00"
+    },
     "verification_status": "verified",
     "distance_km": 3.3
   },
@@ -85,14 +125,22 @@
     "name": "Dr. Vikram Singh",
     "specialty": "Orthopedic Specialist",
     "qualification": "MBBS, MS (Orthopaedics)",
-    "phone": "+91-9000000006",
+    "phone": "9000000006",
     "email": "test.vikram@aarogyamp.test",
     "hospital": "Bone & Joint Hospital (TEST DATA)",
     "address": "56 Kolar Road, Bhopal, MP 462042",
-    "latitude": 23.1950,
-    "longitude": 77.4700,
-    "languages": ["Hindi", "English"],
-    "availability": {"mon": "09:00-17:00", "tue": "09:00-17:00", "thu": "09:00-17:00", "fri": "09:00-17:00"},
+    "latitude": 23.195,
+    "longitude": 77.47,
+    "languages": [
+      "Hindi",
+      "English"
+    ],
+    "availability": {
+      "mon": "09:00-17:00",
+      "tue": "09:00-17:00",
+      "thu": "09:00-17:00",
+      "fri": "09:00-17:00"
+    },
     "verification_status": "verified",
     "distance_km": 6.7
   },
@@ -101,14 +149,22 @@
     "name": "Dr. Kavitha Reddy",
     "specialty": "Neurologist",
     "qualification": "MBBS, DM (Neurology)",
-    "phone": "+91-9000000007",
+    "phone": "9000000007",
     "email": "test.kavitha@aarogyamp.test",
     "hospital": "Neurology & Brain Care (TEST DATA)",
     "address": "34 New Market, Bhopal, MP 462003",
-    "latitude": 23.2700,
-    "longitude": 77.4050,
-    "languages": ["Hindi", "English", "Telugu"],
-    "availability": {"tue": "10:00-18:00", "thu": "10:00-18:00", "sat": "10:00-14:00"},
+    "latitude": 23.27,
+    "longitude": 77.405,
+    "languages": [
+      "Hindi",
+      "English",
+      "Telugu"
+    ],
+    "availability": {
+      "tue": "10:00-18:00",
+      "thu": "10:00-18:00",
+      "sat": "10:00-14:00"
+    },
     "verification_status": "verified",
     "distance_km": 2.1
   },
@@ -117,14 +173,22 @@
     "name": "Dr. Arun Kulkarni",
     "specialty": "Mental Health Professional",
     "qualification": "MBBS, MD (Psychiatry)",
-    "phone": "+91-9000000008",
+    "phone": "9000000008",
     "email": "test.arun@aarogyamp.test",
     "hospital": "Mind & Wellness Clinic (TEST DATA)",
     "address": "90 Gulmohar Colony, Bhopal, MP 462039",
-    "latitude": 23.2500,
-    "longitude": 77.4500,
-    "languages": ["Hindi", "English", "Kannada"],
-    "availability": {"mon": "10:00-18:00", "wed": "10:00-18:00", "fri": "10:00-18:00"},
+    "latitude": 23.25,
+    "longitude": 77.45,
+    "languages": [
+      "Hindi",
+      "English",
+      "Kannada"
+    ],
+    "availability": {
+      "mon": "10:00-18:00",
+      "wed": "10:00-18:00",
+      "fri": "10:00-18:00"
+    },
     "verification_status": "verified",
     "distance_km": 4.9
   }

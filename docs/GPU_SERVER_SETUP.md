@@ -84,7 +84,7 @@ docker compose logs -f ollama
 
 ```bash
 cd ..
-PYTHONPATH=server .venv/bin/python -m server.scripts.benchmark_ollama \
+PYTHONPATH=server ./server/.venv/bin/python -m server.scripts.benchmark_ollama \
   --model gemma3:4b --runs 5
 ```
 

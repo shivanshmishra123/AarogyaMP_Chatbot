@@ -26,6 +26,7 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         math.sin(dlat / 2.0) ** 2
         + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0) ** 2
     )
+    a = min(1.0, max(0.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return round(R * c, 1)
 
@@ -36,6 +37,7 @@ def search_doctors(
     lat: Optional[float] = None,
     lng: Optional[float] = None,
     radius_km: Optional[float] = None,
+    limit: int = 500,
 ) -> List[dict]:
     """
     Query verified doctors with optional specialty and distance filters.
@@ -44,8 +46,8 @@ def search_doctors(
     query = db.query(Doctor).filter(Doctor.verification_status == "verified")
 
     if specialty:
-        # Case-insensitive match or contains
-        query = query.filter(Doctor.specialty.ilike(f"%{specialty.strip()}%"))
+        escaped = specialty.strip().replace(chr(92), chr(92)*2).replace("%", chr(92)+"%").replace("_", chr(92)+"_")
+        query = query.filter(Doctor.specialty.ilike(f"%{escaped}%", escape=chr(92)))
 
     doctors = query.all()
     results = []
@@ -92,4 +94,4 @@ def search_doctors(
     else:
         results.sort(key=lambda d: d["name"])
 
-    return results
+    return results[: max(1, limit)]

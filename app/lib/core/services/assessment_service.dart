@@ -24,7 +24,7 @@ class AssessmentService {
     Map<String, dynamic>? vitals,
     String? durationText,
   }) async {
-    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
     if (useMocks) {
       return _mockService.submitAssessment(
@@ -53,7 +53,7 @@ class AssessmentService {
 
   /// Fetches an assessment by ID.
   Future<AssessmentResult> getAssessmentById(String id) async {
-    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
     if (useMocks) {
       return _mockService.getAssessmentById(id);
     }

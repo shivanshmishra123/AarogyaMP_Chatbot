@@ -10,17 +10,10 @@ import 'assessment_model.dart';
 /// as UTC; values with an explicit offset are honored as-is.
 DateTime parseServerTimestamp(String value) {
   final parsed = DateTime.parse(value);
+  final hasOffset = value.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(value.trim());
+  if (hasOffset) return parsed.toUtc();
   if (parsed.isUtc) return parsed;
-  return DateTime.utc(
-    parsed.year,
-    parsed.month,
-    parsed.day,
-    parsed.hour,
-    parsed.minute,
-    parsed.second,
-    parsed.millisecond,
-    parsed.microsecond,
-  );
+  return DateTime.utc(parsed.year, parsed.month, parsed.day, parsed.hour, parsed.minute, parsed.second, parsed.millisecond, parsed.microsecond);
 }
 
 class QueueVitals {
@@ -114,7 +107,8 @@ class PatientQueueItem {
 
   /// Human-readable "X min ago" / "X hrs ago" label.
   String get timeAgoText {
-    final diff = DateTime.now().difference(startedAt);
+    final diff = DateTime.now().toUtc().difference(startedAt.toUtc());
+    if (diff.isNegative) return 'just now';
     if (diff.inMinutes < 60) return '${diff.inMinutes} min ago';
     if (diff.inHours < 24) return '${diff.inHours} hrs ago';
     return DateFormat('d MMM').format(startedAt.toLocal());
@@ -127,8 +121,10 @@ class PatientQueueItem {
 class ConsultationSummary {
   final String consultationId;
   final String role; // patient | doctor
+  final String? peerId;
   final String peerName;
   final String? peerSpecialty;
+  final bool peerVerified;
   final String channel;
   final String status;
   final DateTime startedAt;
@@ -139,8 +135,10 @@ class ConsultationSummary {
   const ConsultationSummary({
     required this.consultationId,
     required this.role,
+    this.peerId,
     required this.peerName,
     this.peerSpecialty,
+    this.peerVerified = false,
     required this.channel,
     required this.status,
     required this.startedAt,
@@ -153,8 +151,10 @@ class ConsultationSummary {
       ConsultationSummary(
         consultationId: json['consultation_id'] as String,
         role: json['role'] as String,
+        peerId: json['peer_id'] as String?,
         peerName: json['peer_name'] as String,
         peerSpecialty: json['peer_specialty'] as String?,
+        peerVerified: json['peer_verified'] as bool? ?? false,
         channel: json['channel'] as String,
         status: json['status'] as String,
         startedAt: parseServerTimestamp(json['started_at'] as String),
@@ -168,11 +168,11 @@ class ConsultationSummary {
   /// Adapter for the existing history card widget.
   Map<String, dynamic> toLegacyMap() => {
         'consultationId': consultationId,
+        'doctorId': peerId,
         'doctorName': peerName,
-        'specialty': role == 'doctor'
-            ? 'Patient consultation'
-            : (peerSpecialty ?? 'General Physician'),
-        'updatedAt': startedAt.toLocal().toIso8601String(),
+        'specialty': role == 'doctor' ? 'Patient consultation' : (peerSpecialty ?? ''),
+        'peerVerified': peerVerified,
+        'updatedAt': (endedAt ?? startedAt).toLocal().toIso8601String(),
         'status': status,
         'riskLevel': riskLevel,
         'isDoctor': role == 'patient',

@@ -85,18 +85,29 @@ class AuthNotifier extends StateNotifier<AuthState> {
   final SharedPreferences? _prefs; // null in mock mode
   AuthService? _authService;       // null in mock mode
   int _sessionEpoch = 0;
+  late final Future<void> restoreFuture;
+  late final void Function() _unauthorizedCallback;
+  late final void Function(String) _tokenRefreshedCallback;
 
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   AuthNotifier(this._prefs) : super(const AuthState()) {
+    _unauthorizedCallback = () {
+      if (!mounted) return;
+      _sessionEpoch++;
+      state = const AuthState();
+    };
+    _tokenRefreshedCallback = (newAccess) {
+      if (!mounted || !state.isAuthenticated) return;
+      state = state.copyWith(accessToken: newAccess);
+    };
     if (_prefs != null) {
-      AuthInterceptor.onUnauthorized = () {
-        state = const AuthState();
-      };
-      if (!_useMocks) {
-        _tryRestoreSession();
-      }
+      AuthInterceptor.onUnauthorized = _unauthorizedCallback;
+      AuthInterceptor.onTokenRefreshed = _tokenRefreshedCallback;
+      restoreFuture = _useMocks ? Future.value() : _tryRestoreSession();
       _loadStoredConsultations();
+    } else {
+      restoreFuture = Future.value();
     }
   }
 
@@ -141,8 +152,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // ── MOCK PATH ─────────────────────────────────────────────────
   // Used when USE_MOCKS=true (development / CI / design review)
 
-  Future<void> _mockLogin({required UserRole role}) async {
+  Future<void> _mockLogin({required UserRole role, required int epoch}) async {
     await Future.delayed(const Duration(milliseconds: 600));
+    if (!mounted || epoch != _sessionEpoch) return;
     state = AuthState(
       isAuthenticated: true,
       role: role,
@@ -158,8 +170,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> _mockRegister({
     required String name,
     required UserRole role,
+    required int epoch,
   }) async {
     await Future.delayed(const Duration(milliseconds: 600));
+    if (!mounted || epoch != _sessionEpoch) return;
     state = AuthState(
       isAuthenticated: true,
       role: role,
@@ -180,13 +194,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String password,
     UserRole? hintRole, // ignored in live mode; used only in mock for role selection
   }) async {
-    _sessionEpoch++;
+    final epoch = ++_sessionEpoch;
     if (_useMocks) {
-      await _mockLogin(role: hintRole ?? UserRole.patient);
+      await _mockLogin(role: hintRole ?? UserRole.patient, epoch: epoch);
       return;
     }
     _initService();
     final newState = await _authService!.login(phone: phone, password: password);
+    if (!mounted || epoch != _sessionEpoch) return;
     state = newState;
   }
 
@@ -215,9 +230,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? specialty,
     String? qualification,
   }) async {
-    _sessionEpoch++;
+    final epoch = ++_sessionEpoch;
     if (_useMocks) {
-      await _mockRegister(name: name, role: role);
+      await _mockRegister(name: name, role: role, epoch: epoch);
       return;
     }
     _initService();
@@ -229,6 +244,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       specialty: specialty,
       qualification: qualification,
     );
+    if (!mounted || epoch != _sessionEpoch) return;
     state = newState;
   }
 
@@ -357,9 +373,21 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _sessionEpoch++;
     if (_prefs != null) {
       _initService();
+      await _authService!.revokeServerSession();
       await _authService!.clearSession();
     }
-    state = const AuthState();
+    if (mounted) state = const AuthState();
+  }
+
+  @override
+  void dispose() {
+    if (identical(AuthInterceptor.onUnauthorized, _unauthorizedCallback)) {
+      AuthInterceptor.onUnauthorized = null;
+    }
+    if (identical(AuthInterceptor.onTokenRefreshed, _tokenRefreshedCallback)) {
+      AuthInterceptor.onTokenRefreshed = null;
+    }
+    super.dispose();
   }
 }
 

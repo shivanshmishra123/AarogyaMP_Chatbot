@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
-import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/providers/locale_provider.dart';
 import '../../core/router/app_router.dart';
@@ -32,7 +31,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
   bool _speechInitialized = false;
   bool _isListening = false;
   bool _isPaused = false;
-  String _englishTransliteration = '';
   String _baseTranscript = '';
   final List<String> _extractedSymptoms = [];
   late AnimationController _pulseController;
@@ -53,7 +51,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
     // Start with empty transcript ready for user input
     _controller.text = '';
     _baseTranscript = '';
-    _updateTransliteration('');
     _syncSymptoms('');
   }
 
@@ -111,27 +108,26 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
   void _syncSymptoms(String text) {
     _extractedSymptoms.clear();
     final lower = text.toLowerCase();
-    if (text.contains('सिरदर्द') || lower.contains('headache')) {
-      _extractedSymptoms.add('headache');
+    bool has(List<String> needles) {
+      for (final rawNeedle in needles) {
+        final needle = rawNeedle.toLowerCase();
+        var idx = lower.indexOf(needle);
+        while (idx != -1) {
+          final prefix = lower.substring(idx > 28 ? idx - 28 : 0, idx);
+          final negated = RegExp(r"\b(no|not|without|denies|denied)\s*$").hasMatch(prefix) || prefix.contains('नहीं') || prefix.contains('बिना');
+          if (!negated) return true;
+          idx = lower.indexOf(needle, idx + needle.length);
+        }
+      }
+      return false;
     }
-    if (text.contains('खांसी') || lower.contains('cough')) {
-      _extractedSymptoms.add('cough');
-    }
-    if (text.contains('बुखार') || lower.contains('fever')) {
-      _extractedSymptoms.add('fever');
-    }
-    if (text.contains('गले में खराश') || lower.contains('sore throat')) {
-      _extractedSymptoms.add('sore_throat');
-    }
-    if (text.contains('बदन दर्द') || lower.contains('body ache')) {
-      _extractedSymptoms.add('body_ache');
-    }
-    if (text.contains('चक्कर') || lower.contains('dizziness')) {
-      _extractedSymptoms.add('dizziness');
-    }
-    if (text.contains('छाती') || text.contains('सीने') || lower.contains('chest pain')) {
-      _extractedSymptoms.add('chest_pain');
-    }
+    if (has(['सिरदर्द', 'headache'])) _extractedSymptoms.add('headache');
+    if (has(['खांसी', 'cough'])) _extractedSymptoms.add('cough');
+    if (has(['बुखार', 'fever'])) _extractedSymptoms.add('fever');
+    if (has(['गले में खराश', 'sore throat'])) _extractedSymptoms.add('sore_throat');
+    if (has(['बदन दर्द', 'body ache', 'body pain'])) _extractedSymptoms.add('body_ache');
+    if (has(['चक्कर', 'dizziness'])) _extractedSymptoms.add('dizziness');
+    if (has(['सीने में दर्द', 'छाती में दर्द', 'chest pain'])) _extractedSymptoms.add('chest_pain');
   }
 
   String _symptomLabel(String key, bool isHindi) {
@@ -153,42 +149,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
       default:
         return key;
     }
-  }
-
-  void _updateTransliteration(String text) {
-    if (text.trim().isEmpty) {
-      setState(() => _englishTransliteration = '');
-      return;
-    }
-
-    final hasHindi = RegExp(r'[\u0900-\u097F]').hasMatch(text);
-    if (!hasHindi) {
-      setState(() {
-        _englishTransliteration = '"$text"';
-      });
-      return;
-    }
-
-    final recognized = <String>[];
-    if (text.contains('तेज़ सिरदर्द') || text.contains('सिरदर्द')) recognized.add('severe headache');
-    if (text.contains('सूखी खांसी') || text.contains('खांसी')) recognized.add('dry cough');
-    if (text.contains('हल्का बुखार') || text.contains('तेज़ बुखार') || text.contains('बुखार')) recognized.add('fever');
-    if (text.contains('छाती में दर्द') || text.contains('सीने में दर्द')) recognized.add('chest pain');
-    if (text.contains('सांस लेने में तकलीफ') || text.contains('सांस फूलना')) recognized.add('shortness of breath');
-    if (text.contains('गले में खराश')) recognized.add('sore throat');
-    if (text.contains('बदन दर्द')) recognized.add('body ache');
-    if (text.contains('चक्कर')) recognized.add('dizziness');
-    if (text.contains('पेट दर्द')) recognized.add('abdominal pain');
-    if (text.contains('उल्टी')) recognized.add('vomiting');
-    if (text.contains('कल रात से')) recognized.add('since last night');
-
-    setState(() {
-      if (recognized.isNotEmpty) {
-        _englishTransliteration = '"Patient reports: ${recognized.join(', ')}."';
-      } else {
-        _englishTransliteration = '"$text"';
-      }
-    });
   }
 
   @override
@@ -252,7 +212,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
               _controller.selection = TextSelection.fromPosition(
                 TextPosition(offset: combined.length),
               );
-              _updateTransliteration(combined);
               _syncSymptoms(combined);
             });
           }
@@ -297,12 +256,11 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
       _controller.selection = TextSelection.fromPosition(
         TextPosition(offset: updated.length),
       );
-      _updateTransliteration(updated);
       _syncSymptoms(updated);
     });
   }
 
-  void _continue() {
+  Future<void> _continue() async {
     if (_controller.text.trim().isEmpty) {
       final isHi = ref.read(isHindiProvider);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -310,6 +268,8 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
       );
       return;
     }
+    await _stopListening();
+    if (!mounted) return;
     context.push(
       Routes.vitals,
       extra: {
@@ -448,7 +408,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
                       ),
                     ),
                     GestureDetector(
-                      onTap: () => launchUrl(Uri.parse('tel:108')),
+                      onTap: () => launchPhoneNumber(context, '108'),
                       child: Text(
                         isHindi ? '108 आपातकालीन सेवा' : '108 Emergency Helpline',
                         style: const TextStyle(
@@ -679,6 +639,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
                           HapticFeedback.lightImpact();
                           if (_isListening) {
                             await _stopListening();
+                            if (!mounted) return;
                             setState(() => _isPaused = true);
                           } else if (_isPaused) {
                             setState(() => _isPaused = false);
@@ -700,10 +661,10 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
                   onPressed: () async {
                     HapticFeedback.lightImpact();
                     await _stopListening();
+                    if (!mounted) return;
                     setState(() {
                       _baseTranscript = '';
                       _controller.clear();
-                      _englishTransliteration = '';
                       _extractedSymptoms.clear();
                       _isPaused = false;
                     });
@@ -831,34 +792,10 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
                   ),
                   onChanged: (text) {
                     _baseTranscript = text.trim();
-                    _updateTransliteration(text);
                     _syncSymptoms(text);
                     setState(() {});
                   },
                 ),
-                if (_englishTransliteration.isNotEmpty) ...[
-                  const Divider(height: 16, color: Color(0xFFBDC9C1)),
-                  const Text(
-                    'ENGLISH TRANSLITERATION',
-                    style: TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.secondary,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    _englishTransliteration,
-                    style: const TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 12,
-                      fontStyle: FontStyle.italic,
-                      color: Color(0xFF3E4943),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -1275,7 +1212,7 @@ class _SymptomTextInputScreenState extends ConsumerState<SymptomTextInputScreen>
               ),
               const SizedBox(height: 8),
               TextButton.icon(
-                onPressed: () => context.pop(),
+                onPressed: () => context.push(Routes.symptomVoice),
                 icon: const Icon(Icons.mic_rounded, size: 18),
                 label: Text(
                   isHindi ? 'बोलकर बताएं' : 'Switch to Voice Intake',

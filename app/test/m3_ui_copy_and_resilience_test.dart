@@ -226,7 +226,7 @@ void main() {
         'symptom_summary': 'Mild seasonal allergy symptoms',
         'risk_level': 'LOW',
         'is_emergency': false,
-        'started_at': DateTime.now().subtract(const Duration(minutes: 5)).toIso8601String(),
+        'started_at': DateTime.now().toUtc().subtract(const Duration(minutes: 5)).toIso8601String(),
       };
 
       final item = PatientQueueItem.fromJson(queueJson);

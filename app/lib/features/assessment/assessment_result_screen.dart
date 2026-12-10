@@ -18,6 +18,7 @@ class AssessmentResultScreen extends StatefulWidget {
 }
 
 class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
+  bool _redirectScheduled = false;
   @override
   Widget build(BuildContext context) {
     final hasScope = context.findAncestorWidgetOfExactType<ProviderScope>() != null;
@@ -35,18 +36,20 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
   Widget _buildContent(BuildContext context, bool isHindi) {
     final result = widget.result;
 
-    // Safety: if this is somehow an emergency result, redirect to emergency screen
-    if (result.isEmergency) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        context.go(Routes.emergency, extra: result);
-      });
+    // Safety: redirect once if either signal says emergency.
+    if (result.isEmergency || result.riskLevel.toUpperCase() == 'EMERGENCY') {
+      if (!_redirectScheduled) {
+        _redirectScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) context.go(Routes.emergency, extra: result);
+        });
+      }
       return const LoadingOverlay(message: 'Redirecting...');
     }
 
     final level = result.riskLevel.toUpperCase();
     final riskColor = _riskColor(level);
     final riskTitle = _riskTitle(level, isHindi);
-    final timeframeAdvice = _timeframeAdvice(level, isHindi);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -80,35 +83,6 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                         ),
                       ),
                     ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceContainer,
-                      borderRadius: BorderRadius.circular(9999),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: AppColors.primary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          isHindi ? 'आज, सक्रिय' : 'Today, Active',
-                          style: const TextStyle(
-                            fontFamily: 'NotoSans',
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ],
               ),
@@ -200,16 +174,6 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                                   fontSize: 18,
                                   fontWeight: FontWeight.w700,
                                   color: AppColors.onSurface,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                timeframeAdvice,
-                                style: TextStyle(
-                                  fontFamily: 'NotoSans',
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: riskColor,
                                 ),
                               ),
                             ],
@@ -335,22 +299,6 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                             ),
                           ],
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryLight,
-                            borderRadius: BorderRadius.circular(9999),
-                          ),
-                          child: Text(
-                            isHindi ? 'प्राथमिक सुझाव' : 'Primary Match',
-                            style: const TextStyle(
-                              fontFamily: 'NotoSans',
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryDark,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -365,24 +313,13 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                         children: [
                           Text(
                             isHindi
-                                ? '${result.recommendedSpecialty ?? "सामान्य चिकित्सक"} या आयुष विशेषज्ञ'
-                                : '${result.recommendedSpecialty ?? "General Physician"} or AYUSH Specialist',
+                                ? (result.recommendedSpecialty ?? 'सामान्य चिकित्सक')
+                                : (result.recommendedSpecialty ?? 'General Physician'),
                             style: const TextStyle(
                               fontFamily: 'NotoSans',
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
                               color: AppColors.primary,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            isHindi
-                                ? 'उद्देश्य: प्राथमिक जांच, शारीरिक तापमान संतुलन और समग्र स्वास्थ्य सलाह हेतु।'
-                                : 'Reason: Primary evaluation, symptom relief, and overall health guidance.',
-                            style: const TextStyle(
-                              fontFamily: 'NotoSans',
-                              fontSize: 12,
-                              color: AppColors.onSurfaceVariant,
                             ),
                           ),
                         ],
@@ -531,53 +468,6 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                 const SizedBox(height: 14),
               ],
 
-              // ── 5. Reassurance & AYUSH Self-Care Note ──────────────────────
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    const CircleAvatar(
-                      radius: 20,
-                      backgroundColor: Colors.white,
-                      child: Icon(Icons.self_improvement_rounded, color: AppColors.primary, size: 24),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isHindi ? 'पर्याप्त जल और विश्राम लें' : 'Stay Hydrated & Rest Well',
-                            style: const TextStyle(
-                              fontFamily: 'NotoSans',
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.onSurface,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isHindi
-                                ? 'गुनगुना पानी पिएं और आँखों को तनाव से बचाएं। यह आराम आपके स्वास्थ्य लाभ में मदद करता है।'
-                                : 'Drink plenty of warm fluids, rest well, and avoid physical or screen strain to aid recovery.',
-                            style: const TextStyle(
-                              fontFamily: 'NotoSans',
-                              fontSize: 11,
-                              color: AppColors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
               // ── 6. Mandatory Non-Diagnostic Disclaimer Banner (Reference §10) 
               const DisclaimerBanner(),
               const SizedBox(height: 20),
@@ -704,8 +594,10 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
         return AppColors.riskHighText;
       case 'MODERATE':
         return AppColors.riskModerateText;
-      default:
+      case 'LOW':
         return AppColors.riskLowText;
+      default:
+        return AppColors.riskModerateText;
     }
   }
 
@@ -718,8 +610,10 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
           return 'उच्च जोखिम';
         case 'MODERATE':
           return 'मध्यम जोखिम';
-        default:
+        case 'LOW':
           return 'सामान्य (कम जोखिम)';
+        default:
+          return 'जोखिम स्तर उपलब्ध नहीं';
       }
     } else {
       switch (level) {
@@ -729,30 +623,10 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
           return 'High Risk';
         case 'MODERATE':
           return 'Moderate Risk';
-        default:
+        case 'LOW':
           return 'Low Urgency';
-      }
-    }
-  }
-
-  String _timeframeAdvice(String level, bool isHindi) {
-    if (isHindi) {
-      switch (level) {
-        case 'HIGH':
-          return 'सलाह: 6-12 घंटे के भीतर डॉक्टर से संपर्क करें';
-        case 'MODERATE':
-          return 'सलाह: 24 घंटे में डॉक्टर को दिखाएं';
         default:
-          return 'सलाह: सामान्य परामर्श अथवा टेली-ओपीडी';
-      }
-    } else {
-      switch (level) {
-        case 'HIGH':
-          return 'Advice: Consult a doctor within 6-12 hours';
-        case 'MODERATE':
-          return 'Advice: Consult a doctor within 24 hours';
-        default:
-          return 'Advice: Routine consultation or Tele-OPD';
+          return 'Risk level unavailable';
       }
     }
   }

@@ -20,6 +20,7 @@ Milestone 2 additions over M1:
   - reset endpoint for correcting mistakes
   - queue push notification triggered on verify (doctor can now receive patients)
 """
+import hmac
 import logging
 from typing import List, Literal, Optional
 
@@ -31,6 +32,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Doctor
 from app.schemas import VerifyDoctorResponse
+from app.services.ai_symptom_engine import get_ai_metrics
 from app.services.notifications import send_queue_notification
 
 logger = logging.getLogger(__name__)
@@ -42,11 +44,11 @@ router = APIRouter()
 
 def _require_admin(token: str) -> None:
     """Raise 403 if the token doesn't match the configured ops token."""
-    if token != settings.ADMIN_OPS_TOKEN:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid admin ops token",
-        )
+    configured = settings.ADMIN_OPS_TOKEN or ""
+    if not configured or configured in {"changeme", "CHANGE_ME_BEFORE_PRODUCTION"}:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Admin operations are not configured")
+    if not hmac.compare_digest(str(token or ""), configured):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid admin ops token")
 
 
 # ── Request / Response extras (not in main schemas.py to keep that file frozen) ─
@@ -77,6 +79,13 @@ class DoctorAdminSummary(BaseModel):
 class DoctorAdminListResponse(BaseModel):
     doctors: List[DoctorAdminSummary]
     total: int
+
+
+@router.get("/ai-metrics")
+def ai_metrics(x_admin_ops_token: str = Header(..., description="Internal ops authorization token")):
+    """Per-process AI availability metrics (ops-token gated)."""
+    _require_admin(x_admin_ops_token)
+    return get_ai_metrics()
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────

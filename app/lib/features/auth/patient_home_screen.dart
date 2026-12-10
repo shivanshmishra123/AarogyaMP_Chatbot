@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/providers/locale_provider.dart';
@@ -122,11 +121,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                       ),
                     ),
                     InkWell(
-                      onTap: () async {
-                        final uri = Uri.parse('tel:108');
-                        // ignore: deprecated_member_use
-                        await launchUrl(uri);
-                      },
+                      onTap: () => launchPhoneNumber(context, '108'),
                       borderRadius: BorderRadius.circular(8),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -212,21 +207,6 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              const Icon(Icons.location_on, color: AppColors.primary, size: 16),
-                              const SizedBox(width: 4),
-                              Text(
-                                isHindi ? 'स्थान सेट नहीं' : 'Location not set',
-                                style: const TextStyle(
-                                  fontFamily: 'NotoSans',
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: AppColors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
                         ],
                       ),
                     ),
@@ -499,38 +479,6 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                     ),
                     const SizedBox(height: 14),
 
-                    // Vitals preview — values are only shown after a real submission.
-                    Row(
-                      children: [
-                        _VitalPill(
-                          label: isHindi ? 'रक्तचाप' : 'BP',
-                          value: '--',
-                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
-                          color: AppColors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        _VitalPill(
-                          label: isHindi ? 'शुगर' : 'Sugar',
-                          value: '--',
-                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
-                          color: AppColors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        _VitalPill(
-                          label: isHindi ? 'ऑक्सीजन' : 'SpO2',
-                          value: '--',
-                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
-                          color: AppColors.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        _VitalPill(
-                          label: isHindi ? 'तापमान' : 'Temp',
-                          value: '--',
-                          unit: isHindi ? 'दर्ज नहीं' : 'not recorded',
-                          color: AppColors.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
                     const SizedBox(height: 12),
 
                     Row(
@@ -610,7 +558,7 @@ class _PatientHomeScreenState extends ConsumerState<PatientHomeScreen>
                                       ),
                                     ),
                                     Text(
-                                      isHindi ? 'सत्यापित शासकीय डॉक्टर' : 'Verified MP Govt Doctors',
+                                      isHindi ? 'सत्यापित डॉक्टर' : 'Verified doctors',
                                       style: const TextStyle(
                                         fontFamily: 'NotoSans',
                                         fontSize: 11,
@@ -736,71 +684,6 @@ class _WaveBar extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(2),
-      ),
-    );
-  }
-}
-
-class _VitalPill extends StatelessWidget {
-  final String label;
-  final String value;
-  final String unit;
-  final Color color;
-
-  const _VitalPill({
-    required this.label,
-    required this.value,
-    required this.unit,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.surfaceBorder),
-        ),
-        child: Column(
-          children: [
-            Text(
-              label,
-              style: const TextStyle(
-                fontFamily: 'NotoSans',
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: AppColors.onSurfaceVariant,
-              ),
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              value,
-              style: const TextStyle(
-                fontFamily: 'NotoSans',
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: AppColors.onSurface,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            Text(
-              unit,
-              style: TextStyle(
-                fontFamily: 'NotoSans',
-                fontSize: 9,
-                fontWeight: FontWeight.w600,
-                color: color.withValues(alpha: 0.85),
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
       ),
     );
   }

@@ -6,7 +6,7 @@
 ## Prerequisites
 
 - Backend running: `./start.sh --demo` from `server/`
-- App running: `flutter run --dart-define=USE_MOCKS=false --dart-define=API_BASE_URL=http://<IP>:8000`
+- App running: `flutter run --dart-define=USE_MOCKS=false --dart-define=API_BASE_URL=http://<IP>:8000 --dart-define=WS_BASE_URL=ws://<IP>:8000 --dart-define=NTFY_BASE_URL=http://<IP>:8080`
 - Or mock mode: `flutter run --dart-define=USE_MOCKS=true`
 
 ---

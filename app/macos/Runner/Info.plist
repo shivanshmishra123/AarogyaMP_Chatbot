@@ -28,5 +28,15 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AarogyaMP uses the microphone to record voice symptom descriptions and voice messages.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>AarogyaMP converts your spoken symptoms into editable text.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>AarogyaMP uses your location to show nearby verified doctors.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>AarogyaMP lets you attach photos and reports to a doctor consultation.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>AarogyaMP lets you attach a photo to a doctor consultation.</string>
 </dict>
 </plist>

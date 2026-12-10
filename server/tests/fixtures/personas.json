@@ -72,7 +72,7 @@
       "id": "persona_emergency_vitals",
       "label": "EMERGENCY — vitals-triggered (SpO2 critical)",
       "input_mode": "text",
-      "raw_text": "I am having difficulty breathing and feel very confused. I feel faint.",
+      "raw_text": "I am feeling very confused and faint. Breathing feels uncomfortable.",
       "duration_text": "30 minutes",
       "vitals": {
         "temperature_f": 103.5,
@@ -87,7 +87,7 @@
         "risk_level": "EMERGENCY",
         "ai_status": "skipped",
         "emergency_triggers_should_include": "EMG_VITALS_CRITICAL",
-        "_note": "SpO2 85 + BP 85/50 + HR 140 should trip EMG_VITALS_CRITICAL once clinician thresholds are set."
+        "_note": "SpO2 85 + BP 85/50 + HR 140 trips EMG_VITALS_CRITICAL (isolated from keyword triggers)."
       }
     },
 

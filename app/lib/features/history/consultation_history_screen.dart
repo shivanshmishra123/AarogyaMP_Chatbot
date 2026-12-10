@@ -18,7 +18,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+    const useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
     final auth = ref.watch(authProvider);
     final isHindi = ref.watch(isHindiProvider);
 
@@ -136,8 +136,6 @@ class ConsultationHistoryScreen extends ConsumerWidget {
 
                     const SizedBox(height: 20),
 
-                    // Past Assessment Archive Preview Card
-                    _buildPastAssessmentsSection(context),
                     const SizedBox(height: 32),
                   ],
                 ),
@@ -289,12 +287,13 @@ class ConsultationHistoryScreen extends ConsumerWidget {
   ) {
     final consultationId = item['consultationId']?.toString() ?? '';
     final doctorName = item['doctorName']?.toString() ?? 'Doctor';
-    final specialty = item['specialty']?.toString() ?? 'General Medicine';
+    final specialty = (item['specialty']?.toString() ?? '').trim();
     final rawDate = item['updatedAt']?.toString();
     DateTime? dt;
     if (rawDate != null) dt = DateTime.tryParse(rawDate);
     final dateStr = dt != null ? DateFormat('MMM d, y · h:mm a').format(dt) : 'Recent';
-    final isDoctor = item['isDoctor'] != false;
+    final isDoctorPeer = item['isDoctor'] == true;
+    final peerVerified = item['peerVerified'] == true;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -319,6 +318,7 @@ class ConsultationHistoryScreen extends ConsumerWidget {
               Routes.chat.replaceAll(':consultationId', consultationId),
               extra: {
                 'doctorName': doctorName,
+                'doctorId': item['doctorId']?.toString(),
                 'readOnly': item['status'] == 'closed',
               },
             );
@@ -356,20 +356,22 @@ class ConsultationHistoryScreen extends ConsumerWidget {
                             ),
                           ),
                           const SizedBox(width: 4),
-                          if (isDoctor)
+                          if (isDoctorPeer && peerVerified)
                             const Icon(Icons.verified_rounded,
                                 size: 14, color: AppColors.primary),
                         ],
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        specialty,
-                        style: const TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontSize: 12,
-                          color: Color(0xFF3E4943),
+                      if (specialty.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          specialty,
+                          style: const TextStyle(
+                            fontFamily: 'NotoSans',
+                            fontSize: 12,
+                            color: Color(0xFF3E4943),
+                          ),
                         ),
-                      ),
+                      ],
                       const SizedBox(height: 4),
                       Row(
                         children: [
@@ -416,69 +418,6 @@ class ConsultationHistoryScreen extends ConsumerWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildPastAssessmentsSection(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFDDE7E4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.monitor_heart_rounded, size: 18, color: AppColors.primary),
-                  SizedBox(width: 6),
-                  Text(
-                    'मूल्यांकन रिकॉर्ड',
-                    style: TextStyle(
-                      fontFamily: 'NotoSans',
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF0A1F1E),
-                    ),
-                  ),
-                ],
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCF2F0),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: const Text(
-                  'स्थानीय रिकॉर्ड',
-                  style: TextStyle(
-                    fontFamily: 'NotoSans',
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'परामर्श रिकॉर्ड आपके बैकएंड पर संग्रहीत हैं। डॉक्टर को दिखाने के लिए आप मूल्यांकन का सारांश कॉपी कर सकते हैं।',
-            style: TextStyle(
-              fontFamily: 'NotoSans',
-              fontSize: 11,
-              color: Color(0xFF6E7A73),
-              height: 1.35,
-            ),
-          ),
-        ],
       ),
     );
   }

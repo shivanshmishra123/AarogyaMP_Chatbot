@@ -25,13 +25,14 @@ class DoctorMapScreen extends ConsumerStatefulWidget {
 }
 
 class _DoctorMapScreenState extends ConsumerState<DoctorMapScreen> {
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
   static const _bhopal = LatLng(23.2599, 77.4126);
 
   final _mapController = MapController();
   LatLng _center = _bhopal;
   late Future<List<Doctor>> _doctorsFuture;
   bool _mapReady = false;
+  bool _usingDemoCentre = true;
 
   @override
   void initState() {
@@ -73,6 +74,7 @@ class _DoctorMapScreenState extends ConsumerState<DoctorMapScreen> {
       if (!mounted) return;
       setState(() {
         _center = LatLng(pos.latitude, pos.longitude);
+        _usingDemoCentre = false;
         _loadDoctors();
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -169,7 +171,7 @@ class _DoctorMapScreenState extends ConsumerState<DoctorMapScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Doctors Near You'),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
         actions: [
           IconButton(
             tooltip: 'Recentre on my location',
@@ -280,7 +282,7 @@ class _DoctorMapScreenState extends ConsumerState<DoctorMapScreen> {
                     child: Text(
                       doctors.isEmpty
                           ? 'No mapped doctors'
-                          : '${doctors.length} verified doctors',
+                          : '${doctors.length} verified doctors${_usingDemoCentre ? ' • Bhopal demo centre' : ''}',
                       style: const TextStyle(
                         fontFamily: 'NotoSans',
                         fontSize: 12,

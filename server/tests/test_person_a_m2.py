@@ -51,7 +51,7 @@ BAD_ADMIN_HEADERS = {"X-Admin-Ops-Token": "wrong-token-invalid"}
 def _register_patient(client, suffix="01") -> dict:
     resp = client.post("/api/auth/register", json={
         "name": f"Test Patient {suffix}",
-        "phone": f"9000000{suffix}",
+        "phone": f"90000000{suffix}",
         "password": "pass1234",
         "role": "patient",
     })
@@ -62,7 +62,7 @@ def _register_patient(client, suffix="01") -> dict:
 def _register_doctor(client, suffix="01", specialty="General Physician") -> dict:
     resp = client.post("/api/auth/register", json={
         "name": f"Dr. Test {suffix}",
-        "phone": f"8000000{suffix}",
+        "phone": f"80000000{suffix}",
         "password": "pass1234",
         "role": "doctor",
         "specialty": specialty,

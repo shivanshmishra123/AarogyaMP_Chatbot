@@ -16,31 +16,93 @@ added for GET /api/consultations; DoctorOut gained latitude/longitude; and
 WsIncomingMessage now accepts `document`. No existing field was renamed/removed.
 Reference §11 was updated in the same change.
 """
+import re
 from datetime import datetime
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def normalize_phone(value: str) -> str:
+    """Canonicalize Indian phone input to a 10-digit mobile number."""
+    digits = re.sub(r"\D", "", value or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits
+
+
+def _validate_phone(value: str) -> str:
+    digits = normalize_phone(value)
+    if len(digits) != 10:
+        raise ValueError("Phone number must be a valid 10-digit Indian mobile number")
+    return digits
+
+
+def _utf8_len(value: str) -> int:
+    return len(value.encode("utf-8"))
 
 
 # ── Auth ──────────────────────────────────────────────────────
 
 class RegisterRequest(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=100)
     phone: str
-    email: Optional[str] = None
-    password: str
+    email: Optional[str] = Field(default=None, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
     role: Literal["patient", "doctor"]
-    # Doctor-only fields (ignored for patient role)
-    specialty: Optional[str] = None
-    qualification: Optional[str] = None
+    specialty: Optional[str] = Field(default=None, max_length=100)
+    qualification: Optional[str] = Field(default=None, max_length=200)
+
+    @field_validator("name", "phone", "email", "specialty", "qualification", mode="before")
+    @classmethod
+    def _strip_strings(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        return _validate_phone(v)
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, v: str) -> str:
+        if _utf8_len(v) > 72:
+            raise ValueError("Password is too long for bcrypt (max 72 bytes)")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v):
+        if v and ("@" not in v or "." not in v.rsplit("@", 1)[-1]):
+            raise ValueError("Invalid email address")
+        return v
+
 
 class LoginRequest(BaseModel):
     phone: str
-    password: str
+    password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        return _validate_phone(v)
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, v: str) -> str:
+        if _utf8_len(v) > 72:
+            raise ValueError("Password is too long for bcrypt (max 72 bytes)")
+        return v
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(min_length=10, max_length=4096)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = Field(default=None, max_length=4096)
 
 class AuthResponse(BaseModel):
     access_token: str
@@ -77,9 +139,25 @@ class VitalsIn(BaseModel):
 class AssessmentRequest(BaseModel):
     """POST /api/assessments — Reference §11"""
     input_mode: Literal["text", "voice"]
-    raw_text: str
-    duration_text: Optional[str] = None
+    raw_text: str = Field(min_length=1, max_length=10000)
+    duration_text: Optional[str] = Field(default=None, max_length=100)
     vitals: Optional[VitalsIn] = None
+
+    @field_validator("raw_text")
+    @classmethod
+    def _raw_text(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Symptom text is required")
+        return cleaned
+
+    @field_validator("duration_text", mode="before")
+    @classmethod
+    def _duration(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
 
 
 class PossibleCondition(BaseModel):
@@ -160,8 +238,10 @@ class ConsultationSummary(BaseModel):
     """One row in a patient's or doctor's consultation history."""
     consultation_id: str
     role: Literal["patient", "doctor"]
+    peer_id: Optional[str] = None
     peer_name: str
     peer_specialty: Optional[str] = None
+    peer_verified: bool = False
     channel: str
     status: str
     started_at: datetime
@@ -191,7 +271,7 @@ class ChatMessageListResponse(BaseModel):
 class WsIncomingMessage(BaseModel):
     """WebSocket message format — Reference §11 /ws/chat"""
     type: Literal["text", "voice", "image", "document"]
-    content: str
+    content: str = Field(min_length=1, max_length=4000)
 
 
 # ── Doctor Queue (doctor role) ────────────────────────────────

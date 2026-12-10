@@ -25,14 +25,14 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth import get_current_user, require_patient
 from app.database import get_db
 from app.models import AIAssessment, Consultation, SymptomReport, Vitals
 from app.schemas import AssessmentRequest, AssessmentResponse, EmergencyTrigger, PossibleCondition
 from app.services import ai_symptom_engine, emergency_rule_engine
-from app.services.specialty_mapper import resolve as resolve_specialty
+from app.services.specialty_mapper import resolve as resolve_specialty, specialty_from_keywords
 from app.services.vitals_validator import validate_vitals
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,7 @@ def _persist_assessment(
     recommendation_text: Optional[str],
     ai_status: str,
     raw_ai_response: Optional[str],
+    store_vitals: bool = True,
 ) -> bool:
     """
     Stage 1 + Stage 6 persistence. Uses one UUID for SymptomReport.id and
@@ -88,7 +89,7 @@ def _persist_assessment(
         )
         db.add(report)
 
-        if req.vitals is not None:
+        if store_vitals and req.vitals is not None:
             db.add(
                 Vitals(
                     symptom_report_id=assessment_id,
@@ -127,6 +128,19 @@ def _persist_assessment(
         return False
 
 
+def _persist_with_retry(db: Session, **kwargs) -> bool:
+    """Persist once, then retry once on a fresh session bound to the same DB."""
+    if _persist_assessment(db, **kwargs):
+        return True
+    try:
+        bind = db.get_bind()
+    except Exception:
+        return False
+    RetrySession = sessionmaker(bind=bind, autoflush=False)
+    with RetrySession() as retry_db:
+        return _persist_assessment(retry_db, **kwargs)
+
+
 @router.post("", response_model=AssessmentResponse)
 async def submit_assessment(
     req: AssessmentRequest,
@@ -143,7 +157,10 @@ async def submit_assessment(
     assessment_id = str(uuid.uuid4())
     patient_id = current_user["user_id"]
 
-    # ── Stage 2: Vitals sanity validation ─────────────────────
+    # ── Stage 2 (computed now, raised later): vitals sanity ────
+    # Emergency detection runs BEFORE rejecting invalid vitals so a patient
+    # with emergency symptoms plus a typo in a vital still gets guidance.
+    validation = None
     if req.vitals is not None:
         validation = validate_vitals(
             temperature_f=req.vitals.temperature_f,
@@ -153,14 +170,6 @@ async def submit_assessment(
             spo2_pct=req.vitals.spo2_pct,
             age=req.vitals.age,
         )
-        if not validation.is_valid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "Some vitals look invalid. Please correct them and try again. "
-                    + " ".join(validation.messages)
-                ),
-            )
 
     vitals_kwargs = {}
     if req.vitals:
@@ -173,9 +182,16 @@ async def submit_assessment(
         }
 
     # ── Stage 3: Emergency rule engine (deterministic) ────────
+    # Use only sanity-valid vitals for the emergency check so an impossible
+    # typo (e.g. SpO2=150) cannot itself manufacture an emergency, while
+    # emergency wording still short-circuits before the 400 below.
+    emergency_kwargs = dict(vitals_kwargs)
+    if validation is not None:
+        for field_name in validation.flagged_fields:
+            emergency_kwargs.pop(field_name, None)
     emergency_result = emergency_rule_engine.run(
         raw_text=req.raw_text,
-        **vitals_kwargs,
+        **emergency_kwargs,
     )
 
     if emergency_result.is_emergency:
@@ -184,11 +200,12 @@ async def submit_assessment(
             "Call emergency services or go to the nearest emergency room NOW. "
             "Do not wait for a chat response."
         )
-        persisted = _persist_assessment(
+        persisted = _persist_with_retry(
             db,
             assessment_id=assessment_id,
             patient_id=patient_id,
             req=req,
+            store_vitals=validation is None or validation.is_valid,
             is_emergency=True,
             triggers=emergency_result.triggers,
             risk_level="EMERGENCY",
@@ -215,6 +232,15 @@ async def submit_assessment(
             ai_status="skipped",
         )
 
+    if validation is not None and not validation.is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Some vitals look invalid. Please correct them and try again. "
+                + " ".join(validation.messages)
+            ),
+        )
+
     # ── Stage 4: AI symptom engine (LLM call) ─────────────────
     ai_result, ai_status = await ai_symptom_engine.analyze(
         raw_text=req.raw_text,
@@ -235,7 +261,7 @@ async def submit_assessment(
         ]
         recommendation_text = ai_result.recommendation_text
         risk_level = ai_result.risk_level
-        raw_ai_response = ai_result.model_dump_json()
+        raw_ai_response = ai_symptom_engine.last_raw_response() or ai_result.model_dump_json()
     else:
         # AI unavailable — fallback to MODERATE, recommend seeing a doctor.
         conditions = None
@@ -246,11 +272,14 @@ async def submit_assessment(
             "seek immediate medical care."
         )
         risk_level = "MODERATE"
-        recommended_specialty = "General Physician"
-        raw_ai_response = None
+        ai_symptom_engine.record_degraded_fallback()
+        recommended_specialty = specialty_from_keywords(req.raw_text) or "General Physician"
+        if recommended_specialty != "General Physician":
+            ai_symptom_engine.record_specialty_fallback()
+        raw_ai_response = ai_symptom_engine.last_raw_response()
 
     # ── Stage 6: persist SymptomReport + Vitals + AIAssessment ─
-    persisted = _persist_assessment(
+    persisted = _persist_with_retry(
         db,
         assessment_id=assessment_id,
         patient_id=patient_id,

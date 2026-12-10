@@ -13,6 +13,21 @@ import '../core/theme/app_theme.dart';
 // ─────────────────────────────────────────────────────────────────────────────
 // RiskBadge — pill badge for LOW / MODERATE / HIGH / EMERGENCY
 // ─────────────────────────────────────────────────────────────────────────────
+Future<void> launchPhoneNumber(BuildContext context, String number) async {
+  final uri = Uri.parse('tel:$number');
+  try {
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } else if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('Could not open the dialer. Please dial $number manually.')));
+    }
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('Could not open the dialer. Please dial $number manually.')));
+    }
+  }
+}
+
 class RiskBadge extends StatelessWidget {
   final String riskLevel;
   final bool large;
@@ -79,11 +94,17 @@ class RiskBadge extends StatelessWidget {
           bg: AppColors.riskModerateBg,
           border: AppColors.riskModerateBorder,
         );
-      default: // LOW
+      case 'LOW':
         return const _BadgeConfig(
           text: AppColors.riskLowText,
           bg: AppColors.riskLowBg,
           border: AppColors.riskLowBorder,
+        );
+      default:
+        return const _BadgeConfig(
+          text: AppColors.onSurfaceVariant,
+          bg: AppColors.surfaceContainer,
+          border: AppColors.surfaceBorder,
         );
     }
   }
@@ -692,11 +713,7 @@ class _StitchHeaderContent extends StatelessWidget {
             ),
             // Red 108 Emergency Pill Button
             InkWell(
-              onTap: () async {
-                final uri = Uri.parse('tel:108');
-                // ignore: deprecated_member_use
-                await launchUrl(uri);
-              },
+              onTap: () => launchPhoneNumber(context, '108'),
               borderRadius: BorderRadius.circular(9999),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

@@ -158,7 +158,7 @@ conditions); the default is 800 for a wider differential.
 ## Concurrency: 100–200 Peak Users
 
 Ollama is configured with:
-- `OLLAMA_NUM_PARALLEL=4` — processes up to 4 LLM requests simultaneously
+- `OLLAMA_NUM_PARALLEL=2` by default in compose — processes up to 2 LLM requests simultaneously (raise only if GPU memory allows)
 - `OLLAMA_MAX_QUEUE=20` — queues up to 20 more while the 4 slots are busy
 - `OLLAMA_KEEP_ALIVE=24h` — model stays loaded in RAM, no cold start per request
 

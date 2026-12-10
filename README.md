@@ -244,9 +244,9 @@ The database seeds multiple verified doctors across various specialties **only a
 
 | Role | Phone | Password | Specialty |
 |---|---|---|---|
-| **Doctor** | `9876543210` | `Doctor@123` | General Physician |
-| **Doctor** | `9876543211` | `Doctor@123` | Cardiologist |
-| **Doctor** | `9876543212` | `Doctor@123` | Pediatrician |
+| **Doctor** | `9000000001` | `Doctor@123` | General Physician |
+| **Doctor** | `9000000002` | `Doctor@123` | Cardiologist |
+| **Doctor** | `9000000003` | `Doctor@123` | Dermatologist |
 | **Patient** | Register any 10-digit number | Any password | — |
 
 *Admin Operations Token (for verifying doctors via API): `CHANGE_ME_BEFORE_PRODUCTION` (or as configured in `.env`).*

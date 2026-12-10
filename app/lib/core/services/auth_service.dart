@@ -75,6 +75,46 @@ class AuthService {
     await _prefs.setBool(_kDoctorVerified, doctorVerified);
   }
 
+  static String normalizePhone(String value) {
+    var digits = value.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 12 && digits.startsWith('91')) digits = digits.substring(2);
+    if (digits.length == 11 && digits.startsWith('0')) digits = digits.substring(1);
+    return digits;
+  }
+
+  Future<void> _clearPreviousIdentity() async {
+    final chatKeys = _prefs.getKeys().where((k) => k.startsWith('chat_history_')).toList();
+    await Future.wait([
+      _prefs.remove(_kRole),
+      _prefs.remove(_kName),
+      _prefs.remove(_kPhone),
+      _prefs.remove(_kUserId),
+      _prefs.remove(_kDoctorVerified),
+      _prefs.remove(_kLastConsultationId),
+      _prefs.remove(_kLastConsultationDoctorName),
+      _prefs.remove(_kDoctorConsultations),
+      _prefs.remove(_kLastSymptomReportId),
+      for (final key in chatKeys) _prefs.remove(key),
+    ]);
+  }
+
+  Future<void> revokeServerSession() async {
+    final access = _prefs.getString(_kAccessToken);
+    final refresh = _prefs.getString(_kRefreshToken);
+    if ((access == null || access.isEmpty) && (refresh == null || refresh.isEmpty)) return;
+    try {
+      await _dio.post(
+        Endpoints.logout,
+        data: {'refresh_token': refresh},
+        options: Options(headers: {
+          if (access != null && access.isNotEmpty) 'Authorization': 'Bearer $access',
+        }),
+      );
+    } catch (_) {
+      // Best effort: local session is cleared regardless.
+    }
+  }
+
   /// Decode the JWT payload section without verifying the signature.
   /// Only used to extract non-sensitive claims (sub, role, exp) on the client side.
   Map<String, dynamic> _decodeJwtPayload(String token) {
@@ -124,8 +164,9 @@ class AuthService {
     }
 
     final resolvedRole = (profile?['role'] as String?) ?? role;
-    final resolvedPhone = (profile?['phone'] as String?) ?? phone;
-    final resolvedName = (profile?['name'] as String?) ?? _prefs.getString(_kName);
+    final resolvedPhone = (profile?['phone'] as String?) ?? normalizePhone(phone);
+    await _clearPreviousIdentity();
+    final resolvedName = profile?['name'] as String?;
     final isVerified = resolvedRole == 'doctor'
         ? (profile?['verification_status'] == 'verified')
         : true;
@@ -178,13 +219,15 @@ class AuthService {
 
     final claims = _decodeJwtPayload(accessToken);
     final userId = claims['sub'] as String? ?? '';
+    final normalizedPhone = normalizePhone(phone);
+    await _clearPreviousIdentity();
 
     await _prefs.setString(_kAccessToken, accessToken);
     await _prefs.setString(_kRefreshToken, refreshToken);
     await _prefs.setString(_kRole, role == UserRole.doctor ? 'doctor' : 'patient');
     await _prefs.setString(_kName, name);
     await _prefs.setString(_kUserId, userId);
-    await _prefs.setString(_kPhone, phone);
+    await _prefs.setString(_kPhone, normalizedPhone);
 
     final isVerified = role == UserRole.patient;
     await _persistProfileFlags(isVerified);
@@ -194,7 +237,7 @@ class AuthService {
       role: role,
       userId: userId,
       name: name,
-      phone: phone,
+      phone: normalizedPhone,
       accessToken: accessToken,
       // Newly registered doctors are always "pending" — show pending screen.
       isDoctorVerified: isVerified,

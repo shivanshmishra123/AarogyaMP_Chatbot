@@ -26,9 +26,10 @@ router = APIRouter()
 @router.get("", response_model=DoctorListResponse)
 def list_doctors(
     specialty: Optional[str] = Query(None, description="Filter by doctor specialty"),
-    lat: Optional[float] = Query(None, description="Patient latitude for distance calculation"),
-    lng: Optional[float] = Query(None, description="Patient longitude for distance calculation"),
-    radius_km: Optional[float] = Query(None, description="Maximum radius in kilometers"),
+    lat: Optional[float] = Query(None, ge=-90, le=90, description="Patient latitude for distance calculation"),
+    lng: Optional[float] = Query(None, ge=-180, le=180, description="Patient longitude for distance calculation"),
+    radius_km: Optional[float] = Query(None, ge=0, le=10000, description="Maximum radius in kilometers"),
+    limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
     """
@@ -46,6 +47,7 @@ def list_doctors(
         lat=lat,
         lng=lng,
         radius_km=radius_km,
+        limit=limit,
     )
     doctors_out = [DoctorOut(**doc) for doc in doctors_data]
     return DoctorListResponse(doctors=doctors_out)

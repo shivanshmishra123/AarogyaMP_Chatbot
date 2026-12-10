@@ -50,10 +50,7 @@ class MockService {
         return AssessmentResult.fromJson(val);
       }
     }
-    // Default to moderate for unknown IDs during mock mode
-    return AssessmentResult.fromJson(
-      data['persona_moderate'] as Map<String, dynamic>,
-    );
+    throw StateError('Mock assessment not found: $id');
   }
 
   /// Simulates submitting symptoms; returns a mock assessment based on
@@ -65,12 +62,26 @@ class MockService {
   }) async {
     final data = await _loadAssessments();
     // Very basic mock "emergency" detection for demo
+    if (rawText.trim().isEmpty) {
+      throw StateError('Symptom text is required');
+    }
     final lower = rawText.toLowerCase();
     final isEmergencyKeyword = lower.contains('chest pain') ||
-        lower.contains('can\'t breathe') ||
+        lower.contains("can't breathe") ||
+        lower.contains('cannot breathe') ||
         lower.contains('unconscious') ||
         lower.contains('stroke') ||
-        lower.contains('heart attack');
+        lower.contains('heart attack') ||
+        rawText.contains('सीने में तेज़ दर्द') ||
+        rawText.contains('सीने में तेज दर्द') ||
+        rawText.contains('सांस नहीं आ रही') ||
+        rawText.contains('बेहोश') ||
+        rawText.contains('खून बह') ||
+        rawText.contains('लकवा') ||
+        lower.contains('seene me') && lower.contains('dard') ||
+        lower.contains('saans nahi') ||
+        lower.contains('behosh') ||
+        lower.contains('khoon beh');
 
     final bool isEmergencyVitals = vitals != null &&
         ((vitals['spo2_pct'] != null && (vitals['spo2_pct'] as int) < 90) ||
@@ -84,7 +95,7 @@ class MockService {
       key = 'persona_emergency_vitals';
     } else if (lower.contains('chest') || lower.contains('breathe')) {
       key = 'persona_high';
-    } else if (lower.contains('fever') || lower.contains('pain')) {
+    } else if (lower.contains('fever') || lower.contains('pain') || rawText.contains('बुखार') || rawText.contains('दर्द') || lower.contains('bukhar') || lower.contains('dard')) {
       key = 'persona_moderate';
     } else {
       key = 'persona_low';

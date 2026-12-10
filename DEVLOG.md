@@ -4,6 +4,42 @@
 
 ---
 
+## 2026-12-10 — Six-Agent Adversarial Audit + Fix Pass
+
+**Who:** AI session coordinating six read-only audit agents (backend, AI/clinical, Flutter core, Flutter UI, contracts/build, security), then fixing confirmed defects.
+
+**Backend/security:**
+- Secrets fail closed outside dev/test (empty defaults, placeholder/length rejection, production CORS validation); admin token uses constant-time comparison. ntfy bodies are now generic (no names/previews), topic URLs are no longer logged, and Ollama/ntfy host ports bind to loopback by default.
+- Phone canonicalization (10-digit), duplicate-phone 409 consistency, registration lock, login/register throttling, dummy-bcrypt timing equalization, tracked single-use refresh sessions with reuse detection and logout revocation.
+- WebSocket sends auth as a first frame from the client, rechecks token expiry/consultation-open/participant/doctor-verified per message, caps sockets per user, uses a per-user rate bucket, persists via a threadpool session, and fires notifications as background tasks.
+- Attachments stream to a temp file with an extension allowlist, basic png/jpg/gif/pdf signature checks, and a per-consultation quota.
+- Assessments run emergency detection (with sanity-valid vitals) before rejecting invalid vitals, retry persistence once, persist the actual raw LLM response, and use keyword fallback for degraded specialty suggestions.
+- AI parser now enforces exact backend disclaimer, canonical specialty, and definitive/prescriptive/dosage language rejection; prompt patient text is delimited as untrusted data; language selection uses majority script + Hinglish markers; timeout/retry budgets are split; LLM client is lazy; raw health text is no longer INFO-logged. Emergency engine normalizes Unicode/punctuation, handles negation/family-history scope, evaluates diastolic thresholds, and evaluates combination rules if supplied. YAML load validation added.
+- Fixed haversine antipode crash, doctor coordinate bounds, LIKE wildcard escaping, validation-error serialization crash, router-local response models documented, and per-process AI metrics endpoint.
+
+**Flutter:**
+- `USE_MOCKS` defaults to live; release builds with mocks show a fatal configuration screen and debug mock mode shows a persistent DEMO banner. Root `ExcludeSemantics` removed.
+- Single-flight token refresh with stale-request retry, identity-complete session clearing, epoch-checked login/register/logout/restore, token-refreshed state sync, splash waits for restore, and role-partitioned routing.
+- Chat: fresh token per socket, first-frame auth, generation-guarded reconnect with stable-connection backoff, outbox queueing, since-cursor catch-up, attachment pending bubbles, read-only retry dispatch, and voice-note preview/discard with duration.
+- Removed fabricated vitals defaults-in-steppers, timeframe/self-care/AYUSH/Today claims, fake STT transliteration, invented emergency first-aid/government claims, fake home vitals/Sugar/location/verified claims, and dead archive/profile affordances. Doctor radius no longer defaults to Bhopal; map labels its demo centre. Mock service now throws on unknown IDs and recognizes Hindi/Hinglish emergency phrasing.
+
+**Build/contracts/docs:**
+- Seeded demo phones canonicalized and documented consistently; doctor radius omitted client-side without coordinates; history peer_id/peer_verified + limit added; attachment response fields mirrored client-side.
+- Unique per-session SQLite test DB, auth-matrix/negative tests, AI parser tests, trigger-ID assertions, CI Docker validation, iOS local-networking ATS, Android cleartext scoped to debug, macOS usage descriptions/entitlements, dependency pinning (bcrypt/PyJWT/python-multipart), and corrected benchmark/verification commands.
+- `START_HERE.md` remains the short handoff; Reference §11 updated for refresh/logout/metrics/since/peer fields/attachment rules.
+
+**Verification:**
+```
+pytest server/tests -q   → 103 passed
+flutter analyze          → No issues found!
+flutter test             → 19/19 passed
+UI copy audit            → ALL PERSON C MILESTONE 3 AUDITS PASSED
+```
+
+**Still open (tracked, not hidden):** Alembic scaffold, secure token storage migration, remaining sync-SQLAlchemy performance work in a few async handlers, N+1 history/queue queries, true background push, production OSM hosting, vital-threshold/combination clinical sign-off, and DPDP/telemedicine legal review.
+
+---
+
 ## 2026-12-10 — Clinician Approval: Multilingual Emergency Keywords Activated
 
 **Who:** AI session; clinician reviewed the candidate list and approved it.

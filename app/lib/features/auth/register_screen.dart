@@ -45,7 +45,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   bool _obscurePassword = true;
   bool _isLoading = false;
 
-  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: true);
+  static const _useMocks = bool.fromEnvironment('USE_MOCKS', defaultValue: false);
 
   @override
   void dispose() {
@@ -125,7 +125,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Create Account'),
-        leading: BackButton(onPressed: () => context.pop()),
+        leading: BackButton(onPressed: () { if (context.canPop()) { context.pop(); } else { context.go(Routes.patientHome); } }),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -214,7 +214,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   textInputAction: TextInputAction.next,
                   inputFormatters: [
                     FilteringTextInputFormatter.digitsOnly,
-                    LengthLimitingTextInputFormatter(10),
+                    LengthLimitingTextInputFormatter(13),
                   ],
                   decoration: const InputDecoration(
                     labelText: 'Phone Number',
@@ -225,8 +225,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     if (v == null || v.trim().isEmpty) {
                       return 'Please enter your phone number';
                     }
-                    if (!_useMocks && v.trim().length != 10) {
-                      return 'Phone number must be exactly 10 digits';
+                    if (!_useMocks) {
+                      var digits = v.replaceAll(RegExp(r'\D'), '');
+                      if (digits.length == 12 && digits.startsWith('91')) digits = digits.substring(2);
+                      if (digits.length == 11 && digits.startsWith('0')) digits = digits.substring(1);
+                      if (digits.length != 10) return 'Phone number must be exactly 10 digits';
                     }
                     return null;
                   },
@@ -315,7 +318,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
 
                 Center(
                   child: TextButton(
-                    onPressed: () => context.pop(),
+                    onPressed: () => context.go(Routes.login),
                     child: RichText(
                       text: TextSpan(
                         text: 'Already have an account? ',
