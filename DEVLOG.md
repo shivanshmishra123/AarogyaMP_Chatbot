@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-10 — Targeted UI Polish: Login CTA + Vertical Balance, BP Hints
+
+Visual review of the full-flow screenshots: the design system is coherent (shared AppColors/card/button tokens), but the login screen read as unfinished — the Sign In button was a narrow content-sized pill (theme minimumSize) unlike every other full-width CTA, and the top-aligned form left the bottom ~40% of tall screens empty. BP fields showed bare "120"/"80" hints that looked like entered values despite the "Not entered" state.
+
+Changes (minimal diff, 2 files): Sign In is now a full-width 54px CTA with 10px radius matching the Browse Verified Doctors button; a MediaQuery-computed spacer anchors the OR divider + doctor-directory button near the bottom on tall screens (clamped, scrolls normally on short screens); BP hints now read "e.g. 120" / "e.g. 80". No layout nesting changes and no dart-format pass (format churn touched ~800 lines; reverted in favour of the minimal diff).
+
+Verified: flutter analyze clean, 19/19 tests pass, web rebuild + headless-Chrome screenshot of the new login screen. Deliberately not redesigned: voice-intake control states (Pause/Restart look active before recording) and chat empty state could be improved, but those need product decisions, not cosmetic churn.
+
+---
+
 ## 2026-12-10 — Full-Flow Test (API E2E + Real UI Click-Through via Headless Chrome/CDP)
 
 No code changes. Ran the whole patient flow two ways against a native backend (sqlite demo DB, Ollama `llama3.2:3b`) — no Docker, to stay light on the 8 GB test Mac:

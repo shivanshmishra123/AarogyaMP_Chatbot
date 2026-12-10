@@ -661,7 +661,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                           color: Color(0xFF0A1F1E),
                         ),
                         decoration: const InputDecoration(
-                          hintText: '120',
+                          hintText: 'e.g. 120',
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,
@@ -699,7 +699,7 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
                           color: Color(0xFF0A1F1E),
                         ),
                         decoration: const InputDecoration(
-                          hintText: '80',
+                          hintText: 'e.g. 80',
                           border: InputBorder.none,
                           enabledBorder: InputBorder.none,
                           focusedBorder: InputBorder.none,

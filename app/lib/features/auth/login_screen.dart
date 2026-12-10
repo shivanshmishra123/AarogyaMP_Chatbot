@@ -125,6 +125,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final isHindi = ref.watch(isHindiProvider);
+    // Anchor the secondary actions (divider + doctor directory) near the
+    // bottom on tall screens instead of leaving a void under the form.
+    // 64 = vertical scroll padding; 580 ≈ intrinsic content height.
+    final spacerHeight = (MediaQuery.sizeOf(context).height -
+            MediaQuery.paddingOf(context).vertical -
+            64 -
+            580)
+        .clamp(16.0, 380.0);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -299,17 +307,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
                 const SizedBox(height: 28),
 
-                // Sign In button
-                ElevatedButton(
-                  onPressed: _isLoading ? null : _submit,
-                  child: _isLoading
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                              color: Colors.white, strokeWidth: 2.5),
-                        )
-                      : const Text('Sign In'),
+                // Sign In button (full-width primary CTA, like other screens)
+                SizedBox(
+                  width: double.infinity,
+                  height: 54,
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _submit,
+                    style: ElevatedButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: _isLoading
+                        ? const SizedBox(
+                            height: 20,
+                            width: 20,
+                            child: CircularProgressIndicator(
+                                color: Colors.white, strokeWidth: 2.5),
+                          )
+                        : const Text('Sign In'),
+                  ),
                 ),
                 const SizedBox(height: 16),
 
@@ -336,7 +353,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                SizedBox(height: spacerHeight),
 
                 // Quick Navigation Divider & Action Buttons
                 Row(
