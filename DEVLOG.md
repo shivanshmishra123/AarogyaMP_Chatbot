@@ -17,7 +17,7 @@
 **Fixes (NO emergency_rules.yaml threshold/keyword changes — clinical sign-off constraint intact):**
 - Backend: emergency engine now receives RAW vitals (pop loop removed). Safe-side impossibles (SpO2=150) still cannot trigger and still 400; dangerous-side typos may false-positive to the emergency screen (safety bias, documented in code).
 - Flutter `_validateVitals`: widened envelopes (temp 60–140°F, HR 5–350, sys 30–350/dia 10–250, SpO2 20–100) so dangerous extremes submit and escalate instead of block-then-skip.
-- AI prompt: temperature shown dual-unit (`122.0°F (50.0°C)`) + rule 4 now anchors the existing yaml emergency-range thresholdsFloor defense-in-depth for sub-threshold readings the LLM judges.
+- AI prompt: temperature shown dual-unit (`122.0°F (50.0°C)`) + rule 4 now anchors the existing yaml emergency-range thresholds (defense-in-depth) for sub-threshold readings the LLM judges.
 - Mock service: temperature >104°F/<95°F now triggers mock emergency (parity with yaml).
 - Degraded banner copy corrected in patient + doctor UI (+test): fallback is a "cautious default level", not "rule-based assessment".
 
