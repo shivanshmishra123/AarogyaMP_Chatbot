@@ -32,6 +32,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
   bool _isListening = false;
   bool _isPaused = false;
   String _baseTranscript = '';
+  int _listenSessionId = 0;
   final List<String> _extractedSymptoms = [];
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
@@ -77,7 +78,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
         onStatus: (status) {
           if (!mounted) return;
           if (status == 'done' || status == 'notListening') {
-            _baseTranscript = _controller.text.trim();
             setState(() {
               _isListening = false;
               _pulseController.stop();
@@ -87,7 +87,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
         },
         onError: (errorNotification) {
           if (!mounted) return;
-          _baseTranscript = _controller.text.trim();
           setState(() {
             _isListening = false;
             _pulseController.stop();
@@ -189,6 +188,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
 
     // Capture the existing text so new speech appends rather than overwriting
     _baseTranscript = _controller.text.trim();
+    final sessionId = ++_listenSessionId;
 
     setState(() {
       _isListening = true;
@@ -201,7 +201,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
     try {
       await _speech.listen(
         onResult: (result) {
-          if (!mounted) return;
+          if (!mounted || sessionId != _listenSessionId) return;
           final words = result.recognizedWords.trim();
           if (words.isNotEmpty) {
             final combined = _baseTranscript.isNotEmpty
@@ -234,7 +234,6 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
       await _speech.stop();
     }
     _streamTimer?.cancel();
-    _baseTranscript = _controller.text.trim();
     if (mounted) {
       setState(() {
         _isListening = false;
@@ -663,6 +662,7 @@ class _SymptomVoiceInputScreenState extends ConsumerState<SymptomVoiceInputScree
                     await _stopListening();
                     if (!mounted) return;
                     setState(() {
+                      _listenSessionId++;
                       _baseTranscript = '';
                       _controller.clear();
                       _extractedSymptoms.clear();

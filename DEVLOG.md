@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-18 — Fix Duplicate Voice Transcript When Speech Recognition Ends
+
+Fixed a bug in `app/lib/features/symptom_intake/symptom_input_screens.dart` (`SymptomVoiceInputScreen`) where ending speech recognition repeated the entire transcript a second time in the text box.
+
+**Root cause:** `onStatus` (`done`/`notListening`), `onError`, and `_stopListening` overwrote `_baseTranscript = _controller.text.trim()` before the final `onResult` callback of that session arrived, so `onResult` prepended the current session's text to itself (`'$_baseTranscript $words'`).
+
+**Fix:** Only capture `_baseTranscript` when starting a new listening session (or clearing/quick-adding), and guard `onResult` with a `_listenSessionId` counter so trailing results from a session use the pre-session `_baseTranscript` and stale results after `Restart` are ignored.
+
+**Verification:** `flutter analyze` clean, `flutter test` passed.
+
+---
+
 ## 2026-12-18 — Swarm Audit + Fix: Extreme Vitals (50°C) Returned Moderate/400 Instead of EMERGENCY
 
 **Report:** friend entered 50°C and got "Moderate risk"; accuracy questioned. Five parallel read-only audit agents (emergency engine, assessment pipeline, Flutter vitals/units, AI engine, test coverage) + direct reproduction.
@@ -26,6 +38,18 @@
 **Verified:** live HTTP repro (register -> POST temp 122°F neutral text -> EMERGENCY with EMG_VITALS_CRITICAL trigger, LLM skipped; SpO2 40 -> EMERGENCY; SpO2 150 -> 400). `pytest server/tests -q` 106 passed; `flutter analyze` clean; `flutter test` 19/19.
 
 **Still open (not fixed here, need decisions/sign-off):** small-model numeric judgment for sub-emergency vitals (e.g. 102°F) remains LLM-dependent; free-text temperatures ("my temp is 50°C" in symptom text, vitals skipped) are not numerically parsed by the deterministic engine; diastolic has no yaml threshold; combination rules list is empty pending clinician design.
+
+---
+
+## 2026-12-17 — Local macOS Docker Bring-up: `seed_doctors.py` & `start.sh` Fixes
+
+Brought up the full Docker stack (`./server/start.sh --demo`, `gemma3:4b`) and Flutter web app on macOS (16 GB).
+
+**Fixes:**
+- `server/scripts/seed_doctors.py`: indented `existing.phone = normalize_phone(doc["phone"])` inside the `else:` branch; previously it ran outside the `if/else`, causing `AttributeError: 'NoneType' object has no attribute 'phone'` when seeding a fresh database.
+- `server/start.sh`: changed `(CHANGE_ME_BEFORE_PRODUCTION|changeme|)$` to `(CHANGE_ME_BEFORE_PRODUCTION|changeme)?$` for `JWT_SECRET` and `ADMIN_OPS_TOKEN` checks so macOS BSD `grep` does not error with `grep: empty (sub)expression`.
+
+**Gotcha:** `docker compose up -d --build` in `start.sh` skips services under `profiles: ["demo"]`, so after editing `seed_doctors.py`, run `docker compose --profile demo build seed-doctors` before `./start.sh --demo`.
 
 ---
 

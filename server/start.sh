@@ -87,11 +87,11 @@ set_env() {
   ' .env > .env.tmp && mv .env.tmp .env
 }
 
-if ! grep -q '^JWT_SECRET=' .env || grep -Eq '^JWT_SECRET=(CHANGE_ME_BEFORE_PRODUCTION|changeme|)$' .env; then
+if ! grep -q '^JWT_SECRET=' .env || grep -Eq '^JWT_SECRET=(CHANGE_ME_BEFORE_PRODUCTION|changeme)?$' .env; then
   set_env JWT_SECRET "$(rand_secret)"
   echo "Generated a strong JWT_SECRET in server/.env"
 fi
-if ! grep -q '^ADMIN_OPS_TOKEN=' .env || grep -Eq '^ADMIN_OPS_TOKEN=(CHANGE_ME_BEFORE_PRODUCTION|changeme|)$' .env; then
+if ! grep -q '^ADMIN_OPS_TOKEN=' .env || grep -Eq '^ADMIN_OPS_TOKEN=(CHANGE_ME_BEFORE_PRODUCTION|changeme)?$' .env; then
   set_env ADMIN_OPS_TOKEN "$(rand_secret)"
   echo "Generated a strong ADMIN_OPS_TOKEN in server/.env"
 fi

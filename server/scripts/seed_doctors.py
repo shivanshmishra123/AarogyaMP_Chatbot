@@ -73,7 +73,7 @@ def seed_doctors(quiet: bool = False):
                 # verification decision on an existing row.
                 existing.name = doc["name"]
                 existing.specialty = doc["specialty"]
-            existing.phone = normalize_phone(doc["phone"])
+                existing.phone = normalize_phone(doc["phone"])
 
         db.commit()
         if not quiet:
