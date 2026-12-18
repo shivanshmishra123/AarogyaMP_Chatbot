@@ -4,6 +4,31 @@
 
 ---
 
+## 2026-12-18 — Swarm Audit + Fix: Extreme Vitals (50°C) Returned Moderate/400 Instead of EMERGENCY
+
+**Report:** friend entered 50°C and got "Moderate risk"; accuracy questioned. Five parallel read-only audit agents (emergency engine, assessment pipeline, Flutter vitals/units, AI engine, test coverage) + direct reproduction.
+
+**Root causes (confirmed by reproduction):**
+- Emergency engine itself was correct (122°F > 104°F yaml threshold triggers). The bug was upstream: `routers/assessments.py` POPPED every sanity-flagged vital out of the emergency check before calling the engine. Sanity temp max is 115°F, so temps >115°F (≥46.1°C) — the most dangerous — never reached `EMG_VITALS_CRITICAL` and ended in HTTP 400. Same inversion for SpO2 <50%, HR >250/<20, systolic >250/<50. "Worse value => less likely EMERGENCY."
+- Flutter mirrored the same 80–115°F bound client-side and blocked submit with a snackbar; users who then tapped Skip Vitals sent `vitals: null` and got a text-only LLM/fallback Moderate — the exact reported symptom.
+- No post-LLM vitals floor: LLM risk trusted verbatim (only soft prompt prose). Mock service ignored temperature entirely (only SpO2/HR), so mock mode also returned Moderate for 50°C. AI-unavailable fallback hardcodes MODERATE and the UI banner falsely called it "rule-based".
+- Tests only probed ±0.1 past thresholds (104.1°F max ever tested); the multi-vital emergency persona's temp (103.5°F) is below its own trigger, masking the gap.
+
+**Fixes (NO emergency_rules.yaml threshold/keyword changes — clinical sign-off constraint intact):**
+- Backend: emergency engine now receives RAW vitals (pop loop removed). Safe-side impossibles (SpO2=150) still cannot trigger and still 400; dangerous-side typos may false-positive to the emergency screen (safety bias, documented in code).
+- Flutter `_validateVitals`: widened envelopes (temp 60–140°F, HR 5–350, sys 30–350/dia 10–250, SpO2 20–100) so dangerous extremes submit and escalate instead of block-then-skip.
+- AI prompt: temperature shown dual-unit (`122.0°F (50.0°C)`) + rule 4 now anchors the existing yaml emergency-range thresholdsFloor defense-in-depth for sub-threshold readings the LLM judges.
+- Mock service: temperature >104°F/<95°F now triggers mock emergency (parity with yaml).
+- Degraded banner copy corrected in patient + doctor UI (+test): fallback is a "cautious default level", not "rule-based assessment".
+
+**Regression tests:** API-level parametrized extremes (122°F, 105°F, 116°F, SpO2 40, HR 260, sysBP 260/120) assert EMERGENCY + `ai_status="skipped"` + LLM not called; engine-level far-extreme test; 400 test rewritten to safe-side impossibles (SpO2 150 + age 999).
+
+**Verified:** live HTTP repro (register -> POST temp 122°F neutral text -> EMERGENCY with EMG_VITALS_CRITICAL trigger, LLM skipped; SpO2 40 -> EMERGENCY; SpO2 150 -> 400). `pytest server/tests -q` 106 passed; `flutter analyze` clean; `flutter test` 19/19.
+
+**Still open (not fixed here, need decisions/sign-off):** small-model numeric judgment for sub-emergency vitals (e.g. 102°F) remains LLM-dependent; free-text temperatures ("my temp is 50°C" in symptom text, vitals skipped) are not numerically parsed by the deterministic engine; diastolic has no yaml threshold; combination rules list is empty pending clinician design.
+
+---
+
 ## 2026-12-10 — Targeted UI Polish: Login CTA + Vertical Balance, BP Hints
 
 Visual review of the full-flow screenshots: the design system is coherent (shared AppColors/card/button tokens), but the login screen read as unfinished — the Sign In button was a narrow content-sized pill (theme minimumSize) unlike every other full-width CTA, and the top-aligned form left the bottom ~40% of tall screens empty. BP fields showed bare "120"/"80" hints that looked like entered values despite the "Not entered" state.

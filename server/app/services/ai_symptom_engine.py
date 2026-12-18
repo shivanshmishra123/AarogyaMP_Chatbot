@@ -100,7 +100,10 @@ say so explicitly and lower confidence rather than guessing.
 invent specialties.
 4. If anything in the input suggests a potential emergency, say so plainly in \
 recommendation_text and set risk_level to HIGH at minimum — but note that a \
-dedicated rule engine, not you, has final authority on declaring EMERGENCY.
+dedicated rule engine, not you, has final authority on declaring EMERGENCY. \
+Emergency-range vitals are: temperature above 104°F (40°C) or below 95°F (35°C), \
+SpO2 below 90%, heart rate above 130 or below 40 bpm, systolic BP above 180 or \
+below 80 mmHg. If any of these are present, set risk_level to HIGH at minimum even when symptoms sound mild.
 5. NEVER prescribe medication, dosages, or specific treatments. You may suggest \
 general self-care (rest, hydration, monitoring) but must always recommend consulting \
 a doctor for any treatment decisions.
@@ -161,7 +164,9 @@ def _build_user_prompt(
     # Vitals block
     vitals_parts = []
     if temperature_f is not None:
-        vitals_parts.append(f"Temperature: {temperature_f}°F")
+        vitals_parts.append(
+            f"Temperature: {temperature_f}°F ({(temperature_f - 32) * 5 / 9:.1f}°C)"
+        )
     if heart_rate_bpm is not None:
         vitals_parts.append(f"Heart rate: {heart_rate_bpm} bpm")
     if systolic_bp is not None and diastolic_bp is not None:

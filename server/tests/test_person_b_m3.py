@@ -399,16 +399,54 @@ def test_emergency_assessment_is_persisted(client, personas):
 
 
 def test_obviously_invalid_vitals_are_rejected(client, personas):
-    """Stage 2 sanity validation returns 400 before the pipeline runs."""
-    persona = personas["persona_invalid_vitals"]
+    """Safe-side impossible vitals (no emergency trigger) still return 400.
+
+    SpO2=150 cannot trigger EMG_VITALS_CRITICAL (<90% check) and age=999 is
+    out of sanity range, so after the emergency check the sanity 400 fires.
+    Dangerous-side extremes no longer land here — see the regression test
+    below (they escalate to EMERGENCY instead of being stripped to a 400).
+    """
     payload = {
-        "raw_text": persona["raw_text"],
-        "input_mode": persona["input_mode"],
-        "vitals": persona.get("vitals"),
+        "raw_text": "I have a mild headache",
+        "input_mode": "text",
+        "vitals": {"spo2_pct": 150, "age": 999},
     }
     resp = client.post("/api/assessments", json=payload)
     assert resp.status_code == 400
     assert "vitals look invalid" in resp.json()["detail"]
+
+
+def test_extreme_vitals_beyond_sanity_still_escalate_to_emergency(client):
+    """Regression (friend report: 50°C -> Moderate): vitals beyond sanity
+    bounds on the DANGEROUS side must reach EMG_VITALS_CRITICAL and return
+    EMERGENCY — never stripped into a 400 or passed to the LLM as Moderate.
+    122°F is a 50°C entry correctly converted by the app."""
+    cases = [
+        {"temperature_f": 122.0},   # 50°C
+        {"temperature_f": 105.0},   # ~40.6°C, inside sanity but past threshold
+        {"temperature_f": 116.0},   # just past sanity max 115°F
+        {"spo2_pct": 40},           # past sanity min 50%
+        {"heart_rate_bpm": 260},    # past sanity max 250
+        {"systolic_bp": 260, "diastolic_bp": 120},
+    ]
+    for vitals in cases:
+        payload = {
+            "raw_text": "I feel unwell",
+            "input_mode": "text",
+            "vitals": vitals,
+        }
+        with patch("app.services.ai_symptom_engine.analyze") as mock_analyze:
+            resp = client.post("/api/assessments", json=payload)
+            assert resp.status_code == 200, (vitals, resp.text)
+            data = resp.json()
+            assert data["is_emergency"] is True, (vitals, data)
+            assert data["risk_level"] == "EMERGENCY", (vitals, data)
+            assert data["ai_status"] == "skipped", (vitals, data)
+            assert any(
+                t["rule_id"] == "EMG_VITALS_CRITICAL"
+                for t in data["emergency_triggers"]
+            ), (vitals, data)
+            mock_analyze.assert_not_called()
 
 
 # ── 7. LLM parsing / retry (no network) ──────────────────────

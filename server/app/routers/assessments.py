@@ -182,16 +182,18 @@ async def submit_assessment(
         }
 
     # ── Stage 3: Emergency rule engine (deterministic) ────────
-    # Use only sanity-valid vitals for the emergency check so an impossible
-    # typo (e.g. SpO2=150) cannot itself manufacture an emergency, while
-    # emergency wording still short-circuits before the 400 below.
-    emergency_kwargs = dict(vitals_kwargs)
-    if validation is not None:
-        for field_name in validation.flagged_fields:
-            emergency_kwargs.pop(field_name, None)
+    # Pass RAW vitals to the emergency check. Sanity-flagged values must
+    # NOT be stripped first: the most extreme readings (e.g. 122°F from a
+    # 50°C entry, SpO2 40%) are exactly the ones that must escalate, and
+    # stripping them inverted that (worse value => less likely EMERGENCY).
+    # Typo-safety is preserved by the threshold checks themselves: a
+    # safe-side impossible value (SpO2=150) cannot trigger the engine
+    # (<90% check) and still gets the 400 below if nothing triggers.
+    # Safety bias: a dangerous-side typo may false-positive to the
+    # emergency screen — acceptable vs. a reassuring Moderate.
     emergency_result = emergency_rule_engine.run(
         raw_text=req.raw_text,
-        **emergency_kwargs,
+        **vitals_kwargs,
     )
 
     if emergency_result.is_emergency:

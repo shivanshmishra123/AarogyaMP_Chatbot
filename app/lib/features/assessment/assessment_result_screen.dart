@@ -105,7 +105,7 @@ class _AssessmentResultScreenState extends State<AssessmentResultScreen> {
                       SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'AI narrative is temporarily unavailable. Risk level is based on rule-based assessment only.',
+                          'AI check unavailable. Showing a cautious default level — please consult a doctor.',
                           style: TextStyle(
                             fontFamily: 'NotoSans',
                             fontSize: 12,

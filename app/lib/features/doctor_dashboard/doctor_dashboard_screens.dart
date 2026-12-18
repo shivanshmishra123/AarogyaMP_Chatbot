@@ -783,7 +783,7 @@ class _DetailScaffold extends StatelessWidget {
                       const SizedBox(height: 12),
                       if (aiStatus == 'unavailable') ...[
                         Text(
-                          'AI narrative is temporarily unavailable. Treat this as a rule-based urgency read and consult a doctor.',
+                          'AI narrative is temporarily unavailable. Treat this as a cautious default read and consult a doctor.',
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                 color: AppColors.riskModerateText,
                                 fontWeight: FontWeight.w600,

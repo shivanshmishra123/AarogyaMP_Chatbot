@@ -255,3 +255,12 @@ def test_approved_english_extension_phrase():
     result = run(raw_text="I have chest pressure")
     assert result.is_emergency is True
     assert any(t["rule_id"] == "EMG_KEYWORD_MATCH" for t in result.triggers)
+
+
+def test_far_extreme_vitals_are_emergency():
+    """Far past thresholds (not just ±0.1°F boundaries) must trigger."""
+    assert run(raw_text="normal", temperature_f=122.0).is_emergency is True  # 50°C
+    assert run(raw_text="normal", temperature_f=75.0).is_emergency is True
+    assert run(raw_text="normal", spo2_pct=70).is_emergency is True
+    assert run(raw_text="normal", heart_rate_bpm=180).is_emergency is True
+    assert run(raw_text="normal", heart_rate_bpm=25).is_emergency is True

@@ -83,10 +83,12 @@ class MockService {
         lower.contains('behosh') ||
         lower.contains('khoon beh');
 
+    final tempF = (vitals?['temperature_f'] as num?)?.toDouble();
     final bool isEmergencyVitals = vitals != null &&
         ((vitals['spo2_pct'] != null && (vitals['spo2_pct'] as int) < 90) ||
             (vitals['heart_rate_bpm'] != null &&
-                (vitals['heart_rate_bpm'] as int) > 130));
+                (vitals['heart_rate_bpm'] as int) > 130) ||
+            (tempF != null && (tempF > 104 || tempF < 95)));
 
     String key;
     if (isEmergencyKeyword) {

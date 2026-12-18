@@ -145,10 +145,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     }
     if (tempRaw != null) {
       final tempF = _tempUnit == 'C' ? ((tempRaw * 9) / 5) + 32 : tempRaw;
-      if (tempF < 80 || tempF > 115) {
+      if (tempF < 60 || tempF > 140) {
         return msg(
-          'Temperature looks invalid (plausible range 80–115°F).',
-          'तापमान अमान्य लगता है (80–115°F)।',
+          'Temperature looks invalid (plausible range 60–140°F).',
+          'तापमान अमान्य लगता है (60–140°F)।',
         );
       }
     }
@@ -157,10 +157,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     if (_hrController.text.trim().isNotEmpty && hr == null) {
       return msg('Please enter a valid heart rate.', 'कृपया मान्य हृदय गति दर्ज करें।');
     }
-    if (hr != null && (hr < 20 || hr > 250)) {
+    if (hr != null && (hr < 5 || hr > 350)) {
       return msg(
-        'Heart rate looks invalid (plausible range 20–250 bpm).',
-        'हृदय गति अमान्य लगती है (20–250 bpm)।',
+        'Heart rate looks invalid (plausible range 5–350 bpm).',
+        'हृदय गति अमान्य लगती है (5–350 bpm)।',
       );
     }
 
@@ -175,10 +175,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
           'रक्तचाप के लिए ऊपरी और निचली दोनों संख्याएँ आवश्यक हैं।',
         );
       }
-      if (sys < 50 || sys > 250 || dia < 20 || dia > 150) {
+      if (sys < 30 || sys > 350 || dia < 10 || dia > 250) {
         return msg(
-          'Blood pressure looks invalid (systolic 50–250, diastolic 20–150).',
-          'रक्तचाप अमान्य लगता है (सिस्टोलिक 50–250, डायस्टोलिक 20–150)।',
+          'Blood pressure looks invalid (systolic 30–350, diastolic 10–250).',
+          'रक्तचाप अमान्य लगता है (सिस्टोलिक 30–350, डायस्टोलिक 10–250)।',
         );
       }
       if (sys <= dia) {
@@ -193,10 +193,10 @@ class _VitalsEntryScreenState extends ConsumerState<VitalsEntryScreen> {
     if (_spo2Controller.text.trim().isNotEmpty && spo2 == null) {
       return msg('Please enter a valid SpO₂ value.', 'कृपया मान्य SpO₂ दर्ज करें।');
     }
-    if (spo2 != null && (spo2 < 50 || spo2 > 100)) {
+    if (spo2 != null && (spo2 < 20 || spo2 > 100)) {
       return msg(
-        'SpO₂ looks invalid (plausible range 50–100%).',
-        'SpO₂ अमान्य लगता है (50–100%)।',
+        'SpO₂ looks invalid (plausible range 20–100%).',
+        'SpO₂ अमान्य लगता है (20–100%)।',
       );
     }
 

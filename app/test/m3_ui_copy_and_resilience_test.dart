@@ -124,7 +124,7 @@ void main() {
       // Degraded path banner must be visible
       expect(
         find.text(
-          'AI narrative is temporarily unavailable. Risk level is based on rule-based assessment only.',
+          'AI check unavailable. Showing a cautious default level — please consult a doctor.',
         ),
         findsOneWidget,
       );
